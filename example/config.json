@@ -1,0 +1,29 @@
+{
+  "board": { "owner": "your-github-login", "project": 1, "repository": "your-github-login/board" },
+  "paused": false,
+  "maxThreads": 4,
+  "reviewRounds": 2,
+  "rules": "rules.md",
+  "accounts": {
+    "claude": {
+      "instance": "claudeAgent",
+      "provider": "claude",
+      "model": "claude-opus-5-6",
+      "options": { "effort": "high" },
+      "slots": 2,
+      "weeklyReserve": 10,
+      "weeklyMax": 80,
+      "sessionMax": 90
+    },
+    "codex": {
+      "instance": "codex",
+      "provider": "codex",
+      "model": "gpt-6.3-astra",
+      "options": { "reasoningEffort": "high" },
+      "slots": 1,
+      "reviewer": true,
+      "weeklyReserve": 0,
+      "sessionMax": 100
+    }
+  }
+}

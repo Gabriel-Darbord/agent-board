@@ -1,0 +1,1227 @@
+import { atLimit, byWeekEnd, exhausted, noRoom, weekOver } from "./accounts.ts";
+import type { Board } from "./board.ts";
+import { checkSpec, isElsewhere, machineOf, overlap, parseCard, readBlock, slug } from "./card.ts";
+import type { Git } from "./git.ts";
+import * as prompts from "./prompts.ts";
+import { ordinal, type T3 } from "./t3.ts";
+import type { Card, CardRecord, CardSpec, Column, Config, Plan, Snapshot, Thread } from "./types.ts";
+
+const MINUTE = 60_000;
+/** T3 restarts a thread at its reset; past this, the dispatcher does it. */
+const RESET_GRACE = 10 * MINUTE;
+/** Between two readings of the usage of an account at a limit. */
+const REFRESH_AFTER = 2 * MINUTE;
+/** The same for one that has room. */
+const REFRESH_FREE_AFTER = 10 * MINUTE;
+/** Percent. No account just stopped at a limit shows less, unless it was refilled. */
+const NEARLY_UNUSED = 20;
+/** A board read this soon after a move may still show the column before it. */
+const MOVE_SETTLES = 90_000;
+/** Minutes before each new attempt after a failure; the last one repeats. A provider can be down for a night. */
+const RETRY_AFTER = [5, 30, 60];
+/** The same for a limit that has reset: the wait is over, so the first attempt is at once. */
+const RESUME_AFTER = [0, 30, 60];
+const TELL_FAILURES = 3;
+const MAX_FAILURES = 24;
+/** A thread that works this long after a failure has recovered from it. */
+const WORKED = 60 * MINUTE;
+const MAX_BAD_ANSWERS = 3;
+/** An agent that stops this often with parts left is looked at by a person. */
+const TELL_STOPS = 30;
+/** The longest wait, in minutes, between two attempts to write to the board. */
+const BOARD_PAUSE = 60;
+
+// Counted in looks, one a minute, so that the hours a laptop sleeps do not count.
+const TELL_QUIET = 180;
+const GONE_AFTER = 3;
+/** T3 cancels the runs a restart cut, then continues them itself. */
+const CUT_AFTER = 10;
+/** GitHub starts the workflows of a push well before that. */
+const CHECKS_START = 10;
+const MAX_ABSENT = 30;
+/** How long a review waits for a slot of the reviewer that knows the work, before another one starts it afresh. */
+const SLOT_WAIT = 15 * MINUTE;
+/** Hours before the next planning session after one that wrote cards, unless the configuration says it. */
+const PLAN_HOURS = 4;
+/** The shortest time between the starts of two of them when the board is dry. */
+const PLAN_DRY = 60 * MINUTE;
+/** The same after one that wrote none, and one that failed. */
+const PLAN_NOTHING = 24 * 60 * MINUTE;
+const PLAN_FAILED = 60 * MINUTE;
+/** A planning session that lasts longer is given up: it holds a slot. */
+const PLAN_LONGEST = 8 * 60 * MINUTE;
+/** Ready cards that wait for others leave accounts idle; past these, no new ones are written. */
+const PLAN_ENOUGH = 3;
+/** Between two attempts to wake a computer that has cards: one that a person put to sleep is not woken every minute. */
+const WAKE_EVERY = 60 * MINUTE;
+const UPDATE_EVERY = 24 * 60 * MINUTE;
+const MAX_ERRORS = 30;
+
+export interface Store {
+  load(): CardRecord[];
+  save(records: CardRecord[]): void;
+  loadPlan(): Plan | null;
+  savePlan(plan: Plan | null): void;
+}
+
+export interface Parts {
+  t3: T3;
+  board: Board;
+  git: Git;
+  store: Store;
+  config: () => Config;
+  /** Why the computer should not take more work now. */
+  machine: () => Promise<string | null>;
+  /** Told at each look whether cards of this computer are under way or wait to start, so that it does not sleep. */
+  stayAwake?: (on: boolean) => void;
+  /** Runs the program that wakes another computer. */
+  wake?: (command: string[]) => Promise<unknown>;
+  /** What a planning session types to run `agent-board`. */
+  command: string;
+  log: (line: string) => void;
+  now?: () => number;
+}
+
+type State = "busy" | "asks" | "limited" | "stopped" | "cut" | "failed" | "done" | "gone";
+
+export function stateOf(thread: Thread | undefined, expected: string | null): State {
+  if (!thread) return "gone";
+  if (thread.asks) return "asks";
+  if (ordinal(thread.latestRunId) < ordinal(expected)) return "busy";
+  switch (thread.status) {
+    case "completed":
+      return thread.waits ? "busy" : "done";
+    case "failed":
+      return thread.errorClass === "usage_limit" ? "limited" : "failed";
+    case "interrupted":
+    case "cancelled":
+    case "rolled_back":
+      return thread.stopRequested ? "stopped" : "cut";
+    default:
+      return "busy";
+  }
+}
+
+/** A card that can go on now: a new one, or one a person put back in Ready. */
+export interface Start {
+  card: Card;
+  spec: CardSpec;
+  account: string;
+  model: string;
+  again: CardRecord | null;
+}
+
+const lost = (r: CardRecord) => `Its T3 thread was deleted or archived. Ready starts the card afresh, on a new branch; its work so far is ${r.merged ? `merged, as \`${r.merged}\`` : `on \`${r.branch}\``}.`;
+
+/**
+ * Follows T3 and decides. What it says to the board is saved with the card first and written at the
+ * end of each look, so that an outage of GitHub delays the words and never the work.
+ */
+export class Dispatcher {
+  private readonly p: Parts;
+  private readonly now: () => number;
+  private records: CardRecord[];
+  private cards = new Map<number, Card>();
+  private snapshot: Snapshot = { threads: new Map(), usage: new Map() };
+  private config: Config;
+  private plan: Plan | null;
+  /** Holds new cards and planning sessions; what has started goes on, reviews included. */
+  private machine: string | null = null;
+  private updatedAt = -Infinity;
+  /** When each other computer was last woken, and for which cards. */
+  private readonly woken = new Map<string, { at: number; cards: Set<number> }>();
+  private readonly closed = new Set<number>();
+  private unreadable: [Card, string][] = [];
+  /** Looks in a row at which T3 reported no usage for an account. */
+  private readonly silent = new Map<string, number>();
+  /** When T3 was last asked to read the usage of an account again, and why it could not. */
+  private readonly refreshed = new Map<string, { at: number; error: string | null }>();
+  /** The accounts each waiting card could run on. */
+  private readonly hoped = new Map<number, string[]>();
+  /** Why each Ready card has not started, for `agent-board status`. */
+  readonly waiting = new Map<number, string>();
+
+  constructor(parts: Parts) {
+    this.p = parts;
+    this.now = parts.now ?? Date.now;
+    this.records = parts.store.load();
+    this.plan = parts.store.loadPlan();
+    this.config = parts.config();
+  }
+
+  /** One look at T3 and at the board, and what follows from it. Nothing changes when either is down. */
+  async tick(): Promise<void> {
+    await this.look();
+    const going = new Set(this.records.filter(this.isGoing));
+    for (const r of [...this.records]) await this.guarded(r, () => (going.has(r) ? this.handOver(r) : this.follow(r)));
+    // Before any new card, those already started that wait for a slot.
+    for (const r of this.records.filter((r) => this.waits(r) && !going.has(r))) await this.guarded(r, () => this.seat(r));
+    for (const card of this.cards.values()) {
+      if (!card.open || (card.column !== "Working" && card.column !== "Limited") || this.recordOf(card.number) || this.isElsewhere(card)) continue;
+      // It may run on another computer, whose name cannot be read.
+      if (this.config.machines && !readSpec(card)) continue;
+      this.refuse(card, "The dispatcher does not know this card. Its T3 thread, if it has one, is not followed. Put the card in Ready to start it afresh.");
+    }
+    for (const start of await this.startable()) {
+      if (start.again) await this.guarded(start.again, () => this.goOn(start));
+      else await this.begin(start).catch((error: Error) => this.refuse(start.card, `This card cannot start: ${error.message}.`));
+    }
+    for (const [card, problem] of this.unreadable) this.refuse(card, `This card cannot start: ${problem}.`);
+    this.tellSilence();
+    for (const r of this.records) if (!going.has(r)) await this.write(r);
+    this.p.stayAwake?.(this.records.some((r) => !r.parked) || [...this.cards.values()].some((c) => c.open && c.column === "Ready" && !this.isElsewhere(c) && !this.waitsForCards(c)));
+    this.wakeOthers();
+    await this.planning().catch((error: Error) => this.p.log(`planner: ${error.message}`));
+    await this.updates();
+    await this.refreshUsage();
+  }
+
+  async look(): Promise<void> {
+    this.config = this.p.config();
+    const [snapshot, cards] = await Promise.all([this.p.t3.snapshot(this.followed()), this.p.board.cards()]);
+    this.snapshot = snapshot;
+    this.cards = new Map(cards.map((c) => [c.number, c]));
+  }
+
+  private followed = () => new Set([this.plan?.threadId, ...this.records.flatMap((r) => [r.threadId, r.reviewThreadId])].filter((id) => id != null));
+
+  get active(): readonly CardRecord[] {
+    return this.records;
+  }
+
+  /** The planner, for `agent-board status`. */
+  get planner(): string {
+    if (!this.config.planner) return "none";
+    if (!this.plan) return "starts when an account is left idle";
+    return this.plan.next ? `last ran at ${this.plan.at}, not again before ${this.plan.next}${this.plan.wrote ? ", or sooner when nothing is left to do" : ""}` : `runs on ${this.plan.account} since ${this.plan.at}`;
+  }
+
+  /** An error is tried again at the next look; one that stays goes to a person. */
+  private async guarded(r: CardRecord, act: () => Promise<void>): Promise<void> {
+    try {
+      await act();
+      if (r.errors) {
+        r.errors = 0;
+        this.save();
+      }
+    } catch (error) {
+      const message = (error as Error).message;
+      r.errors++;
+      if (r.errors === 1) this.p.log(`#${r.number} will be tried again: ${message}`);
+      const card = this.cards.get(r.number);
+      if (r.errors >= MAX_ERRORS && !r.parked && card) this.park(card, r, "Needs you", `The dispatcher keeps failing on this card: ${message}`);
+      this.save();
+    }
+  }
+
+  // ---- Several computers -----------------------------------------------------------------------
+
+  private isElsewhere = (card: Card) => isElsewhere(card.body, this.config);
+
+  /** True when a person changed the machine of the card: not the name of this computer, nor a block that cannot be read. */
+  private isGoing = (r: CardRecord) => {
+    const card = this.cards.get(r.number);
+    const spec = card && readSpec(card);
+    // Merged work, or an issue still to close, is finished here.
+    return !!spec && spec.machine !== (r.machine ?? null) && !(r.landing && r.merged) && !r.close && this.isElsewhere(card);
+  };
+
+  /** A card whose machine a person changed belongs to the dispatcher there. T3 must not go on with it here, at a reset for example. */
+  private async handOver(r: CardRecord): Promise<void> {
+    const threads = [r.threadId, r.reviewThreadId].flatMap((id) => this.snapshot.threads.get(id ?? "") ?? []);
+    const running = threads.filter((t) => ["busy", "asks"].includes(stateOf(t, null)) && t.status !== "completed" && t.latestRunId);
+    for (const t of running) await this.p.t3.interrupt(t.id, t.latestRunId!, "This card goes to another computer.");
+    // Dropped once they are seen stopped, so that a stop that failed is tried again.
+    if (running.length) return;
+    // One that waits for a command left running too: that would wake it.
+    for (const t of threads) await this.p.t3.settle(t).catch((error: Error) => this.p.log(`#${r.number}: ${error.message}`));
+    this.drop(r, `goes to ${machineOf(this.cards.get(r.number)!.body) ?? "the computer without a name"}`);
+  }
+
+  /** Not waited for: a computer can take minutes to answer. */
+  private wakeOthers(): void {
+    if (this.config.paused) return;
+    for (const [name, { wake }] of Object.entries(this.config.machines ?? {})) {
+      const its = [...this.cards.values()].filter((c) => c.open && machineOf(c.body) === name);
+      const cards = its.filter((c) => c.column === "Working" || c.column === "Limited" || (c.column === "Ready" && !this.waitsForCards(c)));
+      const last = this.woken.get(name);
+      // Only its own dispatcher sees that a person merged the work of a card.
+      const every = cards.length ? WAKE_EVERY : its.some((c) => c.column === "To merge") ? 24 * WAKE_EVERY : Infinity;
+      if (!wake || !this.p.wake || every === Infinity) continue;
+      if (last && this.now() - last.at < every && cards.every((c) => last.cards.has(c.number))) continue;
+      this.woken.set(name, { at: this.now(), cards: new Set(cards.map((c) => c.number)) });
+      this.p.wake(wake).catch((error: Error) => this.p.log(`${name} does not wake: ${error.message}`));
+    }
+  }
+
+  private underWayElsewhere = () => [...this.cards.values()].filter((c) => c.open && (c.column === "Working" || c.column === "Limited" || c.column === "Needs you") && this.isElsewhere(c) && !this.recordOf(c.number));
+
+  private waitsForCards = (card: Card) => (readSpec(card)?.depends ?? []).some((d) => this.cards.get(d)?.open === true && this.cards.get(d)!.column !== "Done");
+
+  // ---- A card already started ------------------------------------------------------------------
+
+  private async follow(r: CardRecord): Promise<void> {
+    const card = this.cards.get(r.number);
+    if (!card) {
+      if (++r.absent >= MAX_ABSENT) this.drop(r, "left the board");
+      return this.save();
+    }
+    r.absent = 0;
+    const moved = this.movedByPerson(card, r);
+    if (!card.open || moved === "Done") {
+      if (card.column === "Done" && !r.close && !r.outbox.length) {
+        await this.settle(r);
+        return this.drop(r, "is done");
+      }
+      if (r.close && card.open && r.column === "Done") return;
+      r.placed = card.column;
+      return this.park(card, r, "Done", null);
+    }
+    if (moved === "Ideas") {
+      // Its thread is kept, so that Ready goes on with it instead of starting a second one.
+      Object.assign(r, { parked: true, slot: null, pending: null, landing: false, column: "Ideas", placed: "Ideas" });
+      this.p.log(`#${r.number} was put aside`);
+      return this.save();
+    }
+    if (r.parked) {
+      if (moved && !isGo(moved)) Object.assign(r, { column: moved, placed: moved });
+      const answered = r.column === "Needs you" && ordinal(this.snapshot.threads.get(this.threadOf(r) ?? "")?.latestRunId ?? null) > ordinal(r.runId);
+      if (!answered) return r.column === "To merge" && card.column === "To merge" ? this.mergedByPerson(card, r) : this.save();
+      // A person went on with it in T3 instead of moving the card.
+      this.recovered(r);
+      Object.assign(r, { parked: false, slot: this.ownerOf(r), quiet: 0, held: r.runId ?? "" });
+    }
+    // Where this card goes is not a person's choice, so it is moved back.
+    if (moved) r.placed = moved;
+    // But one who moves a card that waits for its next attempt wants it now.
+    if (isGo(moved)) Object.assign(r, { failures: 0, told: null, retryAt: r.retryAt && this.stamp() });
+    const id = this.threadOf(r);
+    const thread = this.snapshot.threads.get(id ?? "");
+    // Work that lands no longer needs its thread.
+    if (id && !thread && !r.landing) {
+      this.watch(r, thread);
+      if (r.quiet < GONE_AFTER) return;
+      if (r.role === "review") r.reviewThreadId = null;
+      const text = r.role === "review" ? "The T3 thread of its review was deleted or archived. Put the card back in Ready to review it afresh." : lost(r);
+      return this.park(card, r, "Needs you", text);
+    }
+    if (await this.reviewerGone(r, thread)) return;
+    if (this.waits(r)) return;
+    if (r.pending) return this.deliver(card, r);
+    this.watch(r, thread);
+    if (r.landing) return this.land(card, r);
+    if (r.role === "work" && !r.baseCommit && thread?.worktree) {
+      r.baseCommit = await this.p.git.start(r.repo, thread.worktree, r.base);
+      if (!r.baseCommit) {
+        r.threadId = null;
+        return this.park(card, r, "Needs you", `T3 gave the agent \`${thread.worktree}\`, which is not a worktree of \`${r.repo}\`. Stop its thread, and check that this repository is a project of its own in T3. Ready starts the card afresh.`);
+      }
+    }
+    switch (stateOf(thread, r.runId)) {
+      case "busy": {
+        r.retryAt = null;
+        // Claude keeps a turn open until the reset, so T3 still says it runs.
+        if (this.isExhausted(r)) {
+          r.quiet = 0;
+          // Saved first: a stop can take effect and not say so.
+          const run = thread!.latestRunId;
+          if ((r.held == null || r.held === run) && thread!.status !== "completed" && run && !this.at(atLimit, r)) {
+            r.held = run;
+            this.save();
+            await this.p.t3.interrupt(thread!.id, run);
+            this.p.log(`#${r.number} stops: ${this.ownerOf(r)} is down to its weekly reserve`);
+          }
+          return this.show(card, r, "Limited");
+        }
+        r.held = null;
+        if (r.failures && !r.quiet && this.now() - Date.parse(r.sentAt) > WORKED) Object.assign(r, { failures: 0, told: null });
+        if (r.quiet < TELL_QUIET) return this.show(card, r, "Working");
+        this.tellOnce(r, `quiet ${r.seen}`, `Its T3 thread has shown no activity for ${TELL_QUIET / 60} hours. Look at it in T3; the card goes on by itself if the thread does.`);
+        return this.show(card, r, "Needs you");
+      }
+      case "asks":
+        this.tellOnce(r, `asks ${thread!.latestRunId}`, "The agent asks you something. Answer in its T3 thread; the card then goes on by itself.");
+        return this.show(card, r, "Needs you");
+      case "limited": {
+        const reset = thread!.limitResetAt ? Date.parse(thread!.limitResetAt) : 0;
+        const refilled = this.isRefilled(r, thread!, this.ownerOf(r)!, this.isExhausted(r)) || (!r.failures && this.isEmptied(thread!, this.ownerOf(r)!));
+        // Nothing failed: the next attempt is at once.
+        if (refilled) Object.assign(r, { failures: 0, told: null });
+        if (!this.isExhausted(r) && (refilled || this.now() > reset + RESET_GRACE)) return this.afterFailure(card, r, thread!, RESUME_AFTER, "Limited");
+        r.retryAt = null;
+        return this.show(card, r, "Limited");
+      }
+      case "failed":
+        return this.afterFailure(card, r, thread!, RETRY_AFTER, "Working");
+      case "cut":
+        return r.quiet < CUT_AFTER && !r.retryAt ? this.show(card, r, "Working") : this.afterFailure(card, r, thread!, RESUME_AFTER, "Working");
+      case "stopped":
+        if (r.held && r.held === thread!.latestRunId) {
+          // T3 may report no usage for a moment, which is no reset.
+          const reported = this.snapshot.usage.has(this.config.accounts[this.ownerOf(r) ?? ""]?.instance ?? "");
+          return reported && !this.isExhausted(r) ? this.say(card, r, prompts.resumePrompt) : this.show(card, r, "Limited");
+        }
+        return this.park(card, r, "Needs you", "Somebody stopped the agent. Put the card back in Ready to go on.");
+      case "done":
+        return r.role === "work" ? this.workDone(card, r, thread!) : this.reviewDone(card, r, thread!);
+    }
+  }
+
+  private watch(r: CardRecord, thread: Thread | undefined): void {
+    const seen = thread ? `${thread.latestRunId} ${thread.status} ${thread.updatedAt}` : "gone";
+    if (r.seen === seen) r.quiet++;
+    else Object.assign(r, { seen, quiet: 0 });
+  }
+
+  private async afterFailure(card: Card, r: CardRecord, thread: Thread, delays: number[], column: Column): Promise<void> {
+    if (!r.retryAt) {
+      const reason = thread.error ?? (thread.status === "failed" ? "no reason given" : "its run was cut");
+      const unprepared = thread.status === "failed" && !thread.worktree;
+      if (unprepared) {
+        await this.p.t3.settle(thread).catch(() => {});
+        if (r.role === "work") r.threadId = null;
+        else r.reviewThreadId = null;
+      }
+      if (this.failed(card, r, reason, delays)) return;
+      if (unprepared) {
+        // Nothing to go on with, so another thread takes its place.
+        r.pending = { kind: "start", title: thread.title, at: this.stamp() };
+        return this.show(card, r, this.columnOf(r, column));
+      }
+    }
+    if (!this.mayRetry(r)) return this.show(card, r, this.columnOf(r, column));
+    r.retryAt = null;
+    return this.say(card, r, prompts.resumePrompt);
+  }
+
+  /**
+   * Counts a failure and sets the next attempt. The card keeps its slot meanwhile: when a provider,
+   * the network or an account is down, the next card would fail too. True when it is given up.
+   */
+  private failed(card: Card, r: CardRecord, reason: string, delays = RETRY_AFTER): boolean {
+    r.failures++;
+    if (r.failures >= MAX_FAILURES) {
+      this.park(card, r, "Needs you", `It failed ${r.failures} times in a row: ${reason}`);
+      return true;
+    }
+    r.retryAt = this.stamp(delays[Math.min(r.failures, delays.length) - 1]! * MINUTE);
+    this.p.log(`#${r.number} failed, next attempt at ${r.retryAt}: ${reason}`);
+    if (r.failures >= TELL_FAILURES) this.tellOnce(r, "failing", `It failed ${r.failures} times in a row, and is tried again every hour: ${reason}\n\nMove the card to Ready to try at once.`);
+    this.save();
+    return false;
+  }
+
+  private columnOf = (r: CardRecord, column: Column): Column => (r.failures < TELL_FAILURES ? column : "Needs you");
+
+  private async workDone(card: Card, r: CardRecord, thread: Thread): Promise<void> {
+    const result = readBlock(await this.p.t3.lastReply(thread.id), "card-result");
+    if (!result || !["done", "more", "blocked"].includes(String(result.status))) return this.correct(card, r, "Your last message has no readable `card-result` block.");
+    const summary = report(result);
+    if (result.status === "blocked") return this.park(card, r, "Needs you", `**Blocked.** ${brief(result)}`);
+    const problem = thread.worktree && r.baseCommit ? await this.p.git.unfinished(thread.worktree, r.baseCommit) : "Your thread has no worktree.";
+    if (problem) return this.correct(card, r, problem);
+    const tip = await this.p.git.tip(r.repo, r.branch);
+    const house = await this.house(r);
+    if (result.status === "more") {
+      if (tip === r.tip) return this.correct(card, r, "You stopped with parts of the card left, and no commit since the last time you did. Go on with them, or say what blocks you.");
+      r.tip = tip;
+      r.reports = [...(r.reports ?? []), summary];
+      const text = `**A part done by ${r.account}.** ${brief(result)}`;
+      if (r.reports.length % TELL_STOPS === 0) return this.park(card, r, "Needs you", `${text}\n\nThis agent stopped ${r.reports.length} times with parts left. If its work goes well, put the card back in Ready.`);
+      this.tell(r, text);
+      this.recovered(r);
+      return this.say(card, r, prompts.morePrompt);
+    }
+
+    const since = r.merged && r.passed ? await this.p.git.since(r.repo, r.merged, r.passed, tip) : null;
+    const same = since ? "nothing" in since : r.passed && (await this.p.git.sameWork(r.repo, r.passed, tip));
+    if (same) {
+      // A rebase for each time the default branch moves is no bad answer.
+      if (tip !== r.passed) r.badAnswers = 0;
+      if (!house.lands) {
+        r.passed = tip;
+        const pull = pullOf(result);
+        if (!pull) return this.correct(card, r, "Your last message names no pull request.", `\n\n${prompts.toSend(r)}`);
+        this.recovered(r);
+        r.asked = null;
+        // No review follows, so the card has what a reviewer would have read.
+        return this.park(card, r, "To merge", `**Pull request opened**: ${pull}${lines("Notes", result.notes)}${lines("Friction", result.friction)}${lines("Next", result.next)}`);
+      }
+      const more = `${lines("Friction", result.friction)}${lines("Next", result.next)}`.trim();
+      if (more) this.tell(r, more);
+      Object.assign(r, { passed: tip, merged: since && "nothing" in since ? since.nothing : null, landing: true, slot: null, quiet: 0, runId: thread.latestRunId });
+      return this.show(card, r, "Working");
+    }
+    if (since && "base" in since && since.stale) return this.correct(card, r, prompts.stalePrompt(r));
+    if (since && "base" in since) Object.assign(r, { baseCommit: since.base, merged: null });
+    this.tell(r, `**Work done by ${r.account}${pullOf(result) ? "" : `, on \`${r.branch}\``}.** ${brief(result)}`);
+    this.recovered(r);
+    // Work nobody reviewed waits for a person.
+    if (this.config.reviewRounds <= 0) return this.park(card, r, "To merge", null);
+    const answer = [...(r.reports ?? []), summary].join("\n\n");
+    // Sent, and changed again on the way: that counts as a round, or it could go on for ever.
+    if (r.passed && r.asked && !house.lands) r.rounds++;
+    Object.assign(r, { role: "review", slot: null, reports: [], reviewed: tip, passed: null, asked: null, answered: r.findings ? `${r.findings}\n\nThe author answered:\n\n${answer}` : answer });
+    if (this.reviewerIsThere(r)) return this.say(card, r, prompts.reviewAgainPrompt(card, r, answer, house, since !== null), true);
+    r.reviewThreadId = null;
+    this.save();
+  }
+
+  /** Work that waited for a person to merge it is done once all of its branch is on the default branch. */
+  private async mergedByPerson(card: Card, r: CardRecord): Promise<void> {
+    this.save();
+    const thread = this.snapshot.threads.get(r.threadId ?? "");
+    // What a person asked for in T3 since then comes first, even when a limit or a question holds it.
+    if (thread && !["done", "stopped"].includes(stateOf(thread, null))) return;
+    const reviewed = r.passed ?? r.reviewed;
+    const commit = await this.p.git.tip(r.repo, r.branch).catch((error: Error) => {
+      // Many delete the branch once it is merged.
+      if (reviewed) return reviewed;
+      throw error;
+    });
+    const merged = await this.p.git.landed(r.repo, r.branch, commit, r.base);
+    if (!merged) return;
+    r.close = true;
+    this.park(card, r, "Done", `**On the default branch**, as \`${merged}\`.`);
+  }
+
+  /** A card already started that has no slot: its turn is to be written to, or its reviewer to be found. */
+  private waits = (r: CardRecord) => !r.parked && !r.slot && (r.pending !== null || (r.role === "review" && !r.reviewThreadId));
+
+  private async seat(r: CardRecord): Promise<void> {
+    const card = this.cards.get(r.number);
+    if (!card || !this.waits(r)) return;
+    if ((await this.replaceReviewer(card, r)) === "waits") return;
+    return r.pending ? this.deliver(card, r) : this.findReviewer(card, r);
+  }
+
+  private async reviewDone(card: Card, r: CardRecord, thread: Thread): Promise<void> {
+    const review = readBlock(await this.p.t3.lastReply(thread.id), "card-review");
+    if (!review || (review.verdict !== "pass" && review.verdict !== "changes")) return this.correct(card, r, "Your last message has no readable `card-review` block.");
+    const found = Array.isArray(review.findings) ? (review.findings as Record<string, unknown>[]) : [];
+    const findings = found.map((f, i) => `${i + 1}. \`${f?.where ?? "?"}\`: ${f?.problem ?? ""}\n   Evidence: ${f?.evidence ?? "none"}`).join("\n");
+    // The card has what was found; the author gets how to see it again.
+    const text = `**Review by ${r.reviewAccount}: ${review.verdict}.** ${review.summary ?? ""}`.trim() + (found.length ? `\n\n${found.map((f) => `- ${f?.title || f?.problem || "?"}`).join("\n")}` : "") + lines("Friction", review.friction);
+    const house = await this.house(r);
+    const { lands } = house;
+    // Without its author, or when it changes at each attempt, a person sends it.
+    const sends = house.sends && this.snapshot.threads.has(r.threadId ?? "") && r.rounds <= this.config.reviewRounds;
+    const reviewed = r.reviewed ?? (await this.p.git.tip(r.repo, r.branch));
+    // From here on it is the author's turn, whoever asks for it.
+    Object.assign(r, { role: "work", slot: null });
+    if (review.verdict === "pass") {
+      r.findings = null;
+      if (!lands && !sends) return this.park(card, r, "To merge", house.sends ? `${text}\n\nIts author does not send it any more. Open its pull request, or check that the open one has \`${reviewed.slice(0, 10)}\`.` : text);
+      this.tell(r, text);
+      this.recovered(r);
+      if (!lands) {
+        r.passed = reviewed;
+        r.asked = prompts.toSend(r);
+        return this.say(card, r, prompts.askedPrompt(r.asked));
+      }
+      Object.assign(r, { passed: reviewed, landing: true, quiet: 0, runId: this.snapshot.threads.get(r.threadId ?? "")?.latestRunId ?? null });
+      return this.show(card, r, "Working");
+    }
+    r.findings = findings || String(review.summary ?? "");
+    r.asked = prompts.toFix(r.findings, house);
+    if (r.rounds >= this.config.reviewRounds) return this.park(card, r, "Needs you", `${text}\n\nThe agents already went through ${r.rounds} rounds of fixes.`);
+    this.tell(r, text);
+    this.recovered(r);
+    r.rounds++;
+    return this.say(card, r, prompts.askedPrompt(r.asked));
+  }
+
+  /** Reviewed work goes to the default branch by itself in the repositories of the board's owner, and in those that `lands` names. */
+  private lands = async (r: CardRecord) => this.isOurs(await this.p.git.home(r.repo));
+  /** Its author opens the pull request itself, in the repository of somebody else. */
+  private sends = async (r: CardRecord) => {
+    const home = await this.p.git.home(r.repo);
+    const { sends = [], reviewRounds } = this.config;
+    return reviewRounds > 0 && home !== null && !this.isOurs(home) && (sends === true || isOf(home, sends));
+  };
+  private isOurs = (name: string | null) => name !== null && isOf(name, [this.config.board.owner, ...(this.config.lands ?? [])]);
+
+  /**
+   * One step of reviewed work to the default branch. Only the commit that passed is ever merged
+   * there, through its pull request; whatever else has to change goes through its author, and through a review when it differs.
+   */
+  private async land(card: Card, r: CardRecord): Promise<void> {
+    const commit = r.passed!;
+    if (!r.merged && !(await this.lands(r))) return this.park(card, r, "To merge", "`lands` does not name its repository any more, so it is not merged by itself.");
+    const back = (problem: string, why = "") => {
+      if (!this.snapshot.threads.has(r.threadId ?? "")) return this.park(card, r, "Needs you", `${why}${lost(r)}`);
+      r.landing = false;
+      return this.correct(card, r, problem);
+    };
+    const wrote = ordinal(this.snapshot.threads.get(r.threadId ?? "")?.latestRunId ?? null) > ordinal(r.runId);
+    if (wrote || (await this.p.git.tip(r.repo, r.branch)) !== commit) {
+      // Somebody went on with it in T3: it is followed as work again, which may follow a merge.
+      const way = r.merged ? null : await this.p.git.way(r.repo, r.branch, commit, r.baseCommit!);
+      if (way?.at === "landed") r.merged = way.merged;
+      Object.assign(r, { landing: false, slot: this.ownerOf(r) });
+      return this.show(card, r, "Working");
+    }
+    const way = r.merged ? null : await this.p.git.way(r.repo, r.branch, commit, r.baseCommit!);
+    if (way?.at === "landed") {
+      // The workflows of the merge start now.
+      Object.assign(r, { merged: way.merged, quiet: 0 });
+      this.p.log(`#${r.number} is on the default branch, as ${way.merged}`);
+      return this.show(card, r, "Working");
+    }
+    if (way?.at === "foreign") return this.park(card, r, "To merge", "Its branch started from commits that are not on the default branch, so it is not merged by itself.");
+    const checks = way ? way.checks : await this.p.git.checks(r.repo, r.merged!);
+    if (typeof checks === "object") {
+      if (r.rounds >= this.config.reviewRounds) return this.park(card, r, "Needs you", `These workflows still fail after ${r.rounds} rounds of fixes: ${checks.failed.join(", ")}.${r.merged ? ` The work is on the default branch, as \`${r.merged}\`.` : ""}`);
+      r.rounds++;
+      return back(prompts.brokenPrompt(r, checks.failed), `These workflows failed on ${r.merged ? "the default branch" : "its last commit"}: ${checks.failed.join(", ")}. `);
+    }
+    if (way?.at === "behind") return back(prompts.rebasePrompt(r));
+    if (checks === "running" || (checks === "none" && r.quiet < CHECKS_START)) {
+      if (r.quiet < TELL_QUIET) return this.show(card, r, "Working");
+      this.tellOnce(r, `checks ${r.merged ?? commit}`, `The workflows of \`${r.merged ?? commit}\` have not ended for ${TELL_QUIET / 60} hours. The card goes on by itself once they do.`);
+      return this.show(card, r, "Needs you");
+    }
+    if (way) {
+      if (checks === "none" || !way.pull) return back(prompts.uncheckedPrompt(r));
+      // The next look says what it became, even when a merge succeeds and does not say so.
+      await this.p.git.merge(r.repo, way.pull, commit);
+      return this.show(card, r, "Working");
+    }
+    await this.p.git.deleteRemote(r.repo, r.branch, commit).catch((error: Error) => this.p.log(`#${r.number}: ${error.message}`));
+    const open = await this.p.git.unprotected(r.repo).catch(() => null);
+    r.close = true;
+    return this.park(card, r, "Done", `**On the default branch**, as \`${r.merged}\`${checks === "passed" ? ", with its checks passed" : ""}.${open ? `\n\nThat branch is not protected: \`agent-board protect ${open}\` gives it our ruleset.` : ""}`);
+  }
+
+  /** `more` is for the agent alone. */
+  private async correct(card: Card, r: CardRecord, problem: string, more = ""): Promise<void> {
+    if (r.badAnswers + 1 >= MAX_BAD_ANSWERS) return this.park(card, r, "Needs you", `The agent did not finish properly, after ${MAX_BAD_ANSWERS} attempts: ${problem}`);
+    r.badAnswers++;
+    return this.say(card, r, prompts.correctPrompt(problem + more, r.role));
+  }
+
+  /** Who may review: another provider than the author's, unless it has no room now. Waiting for its reset would hold the work for hours or days. */
+  private reviewers(r: CardRecord): string[] {
+    const names = Object.keys(this.config.accounts).filter((n) => this.config.accounts[n]!.slots > 0);
+    const author = this.config.accounts[r.account]?.provider;
+    const others = names.filter((n) => this.config.accounts[n]!.provider !== author);
+    // One that reports no usage is waited for, and told about: it may only be for a moment.
+    const free = (all: string[]) => all.filter((n) => !this.snapshot.usage.has(this.config.accounts[n]!.instance) || !this.roomProblem(n, null));
+    const lasting = (all: string[]) => all.filter((n) => !this.weekIsOver(n));
+    return [free(others), free(names), lasting(others), lasting(names), others].find((all) => all.length) ?? names;
+  }
+
+  /**
+   * The account that takes the review now. When those of another provider have room and no free slot,
+   * the author's provider reviews too: the work would wait for hours while an account is left idle.
+   */
+  private reviewerNow(r: CardRecord): string | null {
+    const wanted = this.reviewers(r);
+    const now = this.pick(wanted, null, "review");
+    if (now || wanted.some((n) => !this.snapshot.usage.has(this.config.accounts[n]!.instance))) return now;
+    return this.pick(Object.keys(this.config.accounts), null, "review");
+  }
+
+  /** A reviewer whose week is over would keep the card for days: another one reviews it from the start. */
+  private async reviewerGone(r: CardRecord, thread: Thread | undefined): Promise<boolean> {
+    if (r.role !== "review" || !thread || !this.weekIsOver(r.reviewAccount ?? "") || this.weekIsOver(this.reviewers(r)[0]!)) return false;
+    const state = stateOf(thread, r.runId);
+    if (r.pending ? r.pending.kind === "start" || r.pending.tried : state !== "limited" && !(state === "stopped" && r.held === thread.latestRunId)) return false;
+    this.p.log(`#${r.number} changes its reviewer: the week of ${r.reviewAccount} is over`);
+    // Left alone, T3 would restart it at the reset, beside the new review.
+    await this.p.t3.settle(thread);
+    Object.assign(r, { reviewThreadId: null, slot: null, pending: null, held: null, retryAt: null });
+    this.save();
+    return true;
+  }
+
+  /**
+   * The next round of a review whose account is at a limit, or has had no free slot for a while, goes
+   * to one that has both. Only while its thread is idle, and no other message: the first reviewer
+   * alone knows what those are about.
+   */
+  private async replaceReviewer(card: Card, r: CardRecord): Promise<"kept" | "replaced" | "waits"> {
+    const thread = this.snapshot.threads.get(r.reviewThreadId ?? "");
+    if (r.role !== "review" || r.pending?.kind !== "send" || !r.pending.round || this.config.paused || stateOf(thread, r.runId) !== "done") return "kept";
+    const exhausted = this.isExhausted(r);
+    const crowded = !r.pending.tried && !this.hasSlot(r.reviewAccount ?? "") && this.now() - Date.parse(r.pending.since ?? "") >= SLOT_WAIT;
+    if (!(exhausted ? this.othersHaveRoom(r) : crowded && this.reviewerNow(r))) return "kept";
+    if (!this.reviewerNow(r)) {
+      this.show(card, r, "Working");
+      return "waits";
+    }
+    this.p.log(`#${r.number} changes its reviewer: ${r.reviewAccount} ${exhausted ? "is at its limit" : "has no free slot"}`);
+    await this.p.t3.settle(thread!);
+    Object.assign(r, { reviewThreadId: null, pending: null, held: null, retryAt: null });
+    this.save();
+    return "replaced";
+  }
+
+  private othersHaveRoom = (r: CardRecord) => this.reviewers(r).some((n) => !this.roomProblem(n, null));
+
+  private async findReviewer(card: Card, r: CardRecord): Promise<void> {
+    const candidates = this.reviewers(r);
+    const name = this.config.paused ? null : this.reviewerNow(r);
+    if (name) {
+      Object.assign(r, { reviewAccount: name, slot: name, quiet: 0, pending: { kind: "start", title: `Review of #${r.number}: ${card.title}`, at: this.stamp() } });
+      return this.deliver(card, r);
+    }
+    if (candidates.every((n) => !this.snapshot.usage.has(this.config.accounts[n]!.instance))) {
+      if (++r.quiet >= TELL_QUIET) {
+        this.tellOnce(r, "no usage", `The review cannot start: ${noUsage(candidates)}`);
+        return this.show(card, r, "Needs you");
+      }
+    } else r.quiet = 0;
+    return this.show(card, r, this.othersHaveRoom(r) ? "Working" : "Limited");
+  }
+
+  // ---- A card to start -------------------------------------------------------------------------
+
+  /** The Ready cards that can go on now, in the order of the board. */
+  async startable(): Promise<Start[]> {
+    this.waiting.clear();
+    this.hoped.clear();
+    this.unreadable = [];
+    this.machine = await this.p.machine();
+    const chosen: Start[] = [];
+    // As the cards were when they started: editing an issue does not change what its agent writes.
+    // Those of other computers as they are now, since only their dispatchers know more.
+    const others = this.underWayElsewhere();
+    const busy = [...this.records.filter((r) => !r.parked), ...others.flatMap((c) => readSpec(c) ?? [])];
+    for (const card of this.cards.values()) {
+      const record = this.recordOf(card.number);
+      const wanted = record ? record.parked && isGo(this.movedByPerson(card, record)) : card.column === "Ready";
+      if (!wanted) continue;
+      if (this.isElsewhere(card)) {
+        // Both dispatchers can look in the same minute: of two cards on the same files, the higher one starts.
+        if (card.open && !this.waitsForCards(card)) busy.push(...[readSpec(card) ?? []].flat());
+        this.waiting.set(card.number, `runs on ${machineOf(card.body) ?? "the computer without a name"}`);
+        continue;
+      }
+      if (!card.open) {
+        this.waiting.set(card.number, "its issue is closed");
+        continue;
+      }
+      const again = record?.threadId && this.snapshot.threads.has(record.threadId) ? record : null;
+      let spec: CardSpec;
+      const open: number[] = [];
+      try {
+        spec = parseCard(card.body);
+        checkSpec(again ? { ...spec, accounts: [again.account] } : spec, this.config);
+        if (this.waitsForItself(card.number, spec.depends)) throw new Error("it depends on itself, directly or through another card");
+        for (const d of spec.depends) {
+          const state = await this.stateOfCard(d);
+          if (state === "missing") throw new Error(`it depends on #${d}, which does not exist`);
+          if (state === "open") open.push(d);
+        }
+      } catch (error) {
+        this.unreadable.push([card, (error as Error).message]);
+        continue;
+      }
+      const go = (account: string, model: string) => void chosen.push({ card, spec, account, model, again });
+      // A thread that still runs is only followed again.
+      if (again && this.running(again)) go(again.account, again.model);
+      else if (this.config.paused) this.waiting.set(card.number, "the board is paused");
+      else if (open.length) this.waiting.set(card.number, `waits for ${open.map((d) => `#${d}`).join(", ")}`);
+      else if ([...busy, ...chosen.map((c) => c.spec)].some((s) => overlap(s, spec))) this.waiting.set(card.number, "another card writes the same files");
+      else if (again) {
+        // It started already, so the reserve does not concern it. A review waits for its slot by itself.
+        const taken = chosen.map((c) => c.account);
+        if (again.role === "review" || (this.hasSlot(again.account, taken) && !this.isExhausted(again))) go(again.account, again.model);
+        else this.waiting.set(card.number, `${again.account}: ${this.isExhausted(again) ? "limit reached" : this.crowded(again.account)}`);
+      } else if (this.machine) this.waiting.set(card.number, this.machine);
+      else {
+        const all = Object.keys(this.config.accounts);
+        const authors = all.filter((n) => !this.config.accounts[n]!.reviewer);
+        const names = spec.accounts.length ? spec.accounts : authors.some((n) => !this.roomProblem(n, spec.model, "card")) ? authors : all;
+        const account = this.pick(names, spec.model, "card", chosen.map((c) => c.account));
+        if (account) go(account, spec.model ?? this.config.accounts[account]!.model);
+        else {
+          this.waiting.set(card.number, names.map((n) => `${n}: ${this.roomProblem(n, spec.model, "card") ?? this.crowded(n)}`).join("; "));
+          this.hoped.set(card.number, names);
+        }
+      }
+    }
+    return chosen;
+  }
+
+  private async begin({ card, spec, account, model }: Start): Promise<void> {
+    // A review put back in Ready may have taken it in this same look.
+    if (!this.hasSlot(account)) return;
+    const base = spec.base ?? (await this.p.git.defaultBase(spec.repo).catch(() => "HEAD"));
+    await this.p.git.check(spec.repo, base);
+    const r: CardRecord = { ...blank(card), account, slot: account, model, base, repo: spec.repo, touches: spec.touches };
+    r.pending = { kind: "start", title: `#${card.number} ${card.title}`, at: this.stamp() };
+    this.records = [...this.records.filter((x) => x.number !== card.number), r];
+    this.save();
+    return this.guarded(r, () => this.deliver(card, r));
+  }
+
+  private async goOn({ card, spec, again }: Start): Promise<void> {
+    const r = again!;
+    const running = this.running(r);
+    const house = await this.house(r);
+    this.recovered(r);
+    Object.assign(r, { parked: false, quiet: 0, touches: spec.touches, placed: card.column });
+    if (running) {
+      r.slot = this.ownerOf(r);
+      return this.show(card, r, "Working");
+    }
+    if (r.role === "work") Object.assign(r, { rounds: 0, close: false });
+    if (r.role === "work" || this.reviewerIsThere(r)) await this.say(card, r, prompts.readyAgainPrompt(card, r, house, !r.merged || (await this.p.git.tip(r.repo, r.branch)) === r.passed));
+    else r.reviewThreadId = null;
+    return this.seat(r);
+  }
+
+  private house = async (r: CardRecord): Promise<prompts.House> => ({ lands: await this.lands(r), sends: await this.sends(r), rules: this.config.rules ?? "" });
+
+  /** Keeps a card that cannot start in Needs you, with the reason, until a person moves it. */
+  private refuse(card: Card, reason: string): void {
+    const r = this.recordOf(card.number) ?? blank(card);
+    if (!this.records.includes(r)) this.records = [...this.records, r];
+    r.placed = card.column;
+    this.park(card, r, "Needs you", reason);
+  }
+
+  private async stateOfCard(number: number): Promise<"open" | "closed" | "missing"> {
+    const card = this.cards.get(number);
+    if (card) return !card.open || card.column === "Done" ? "closed" : "open";
+    if (this.closed.has(number)) return "closed";
+    const state = await this.p.board.stateOf(number).catch(() => "open" as const);
+    if (state === "closed") this.closed.add(number);
+    return state;
+  }
+
+  /** Says once, on the first card that waits for it, that an account gives no sign of life. */
+  private tellSilence(): void {
+    for (const [name, account] of Object.entries(this.config.accounts)) {
+      this.silent.set(name, this.snapshot.usage.has(account.instance) ? 0 : (this.silent.get(name) ?? 0) + 1);
+    }
+    const isSilent = (n: string) => this.silent.get(n)! >= TELL_QUIET;
+    const [number, names] = [...this.hoped].find(([, all]) => all.every(isSilent) && all.some((n) => this.silent.get(n) !== Infinity)) ?? [];
+    if (!number || !names) return;
+    for (const n of names) this.silent.set(n, Infinity);
+    this.refuse(this.cards.get(number)!, `This card and those after it cannot start: ${noUsage(names)} Then put this one back in Ready.`);
+  }
+
+  /** True when a card is among those it waits for, directly or not. */
+  private waitsForItself(number: number, depends: number[], seen = new Set<number>()): boolean {
+    return depends.some((d) => {
+      if (d === number) return true;
+      const card = this.cards.get(d);
+      if (!card || seen.has(d)) return false;
+      seen.add(d);
+      try {
+        return this.waitsForItself(number, parseCard(card.body).depends, seen);
+      } catch {
+        return false;
+      }
+    });
+  }
+
+  // ---- Accounts --------------------------------------------------------------------------------
+
+  private crowded = (name: string) => (this.config.accounts[name]!.slots ? "its slots are taken" : "it has no slots on this computer");
+
+  private roomProblem(name: string, model: string | null, what: "card" | "review" = "review"): string | null {
+    const account = this.config.accounts[name]!;
+    return noRoom(account, model ?? account.model, this.snapshot.usage, this.now(), what);
+  }
+
+  /** Asks about the limits of the account whose turn it is. */
+  private at(question: typeof exhausted, r: CardRecord): boolean {
+    const account = this.config.accounts[this.ownerOf(r) ?? ""];
+    return account !== undefined && question(account, r.role === "work" ? r.model : account.model, this.snapshot.usage, this.now());
+  }
+
+  private isExhausted = (r: CardRecord) => this.at(exhausted, r);
+
+  private isSpent(name: string): boolean {
+    const account = this.config.accounts[name];
+    return account !== undefined && exhausted(account, account.model, this.snapshot.usage, this.now());
+  }
+
+  /**
+   * True when somebody refilled the account that stopped this thread, before its reset. T3's reading
+   * can be minutes old, so the limit must have been seen used up since the thread stopped.
+   */
+  private isRefilled(o: { full?: string | null }, thread: Thread, name: string, spent: boolean): boolean {
+    if (spent) o.full = thread.latestRunId;
+    const reported = this.snapshot.usage.has(this.config.accounts[name]?.instance ?? "");
+    return !spent && reported && o.full === thread.latestRunId && this.now() < Date.parse(thread.limitResetAt ?? "") - RESET_GRACE;
+  }
+
+  /**
+   * A refill so soon after the limit that no reading saw it: a later one finds the account nearly unused.
+   * Believed once: a thread may stop at a limit that no reading shows.
+   */
+  private isEmptied(thread: Thread, name: string): boolean {
+    const windows = this.snapshot.usage.get(this.config.accounts[name]?.instance ?? "") ?? [];
+    return windows.length > 0 && windows.every((w) => w.usedPercent < NEARLY_UNUSED && Date.parse(w.checkedAt ?? "") > Date.parse(thread.updatedAt)) && this.now() < Date.parse(thread.limitResetAt ?? "") - RESET_GRACE;
+  }
+
+  /**
+   * T3 reads usage again by itself only while somebody uses it, so what the cards use, and a refill,
+   * could go unseen for hours. Asked more often for an account that takes no new work, or whose limit
+   * stopped a thread.
+   */
+  private async refreshUsage(): Promise<void> {
+    const stopped = new Set<string | null>(this.records.filter((r) => r.column === "Limited").map((r) => this.ownerOf(r)));
+    if (this.plan && !this.plan.next && this.snapshot.threads.get(this.plan.threadId ?? "")?.errorClass === "usage_limit") stopped.add(this.plan.account);
+    const every = (name: string) => (stopped.has(name) || this.roomProblem(name, null) ? REFRESH_AFTER : REFRESH_FREE_AFTER);
+    const due = Object.entries(this.config.accounts).filter(([name, a]) => this.now() >= (this.refreshed.get(a.instance)?.at ?? -Infinity) + every(name));
+    await Promise.all(
+      due.map(async ([name, { instance }]) => {
+        const error = await this.p.t3.refreshUsage(instance).then(() => null, (e: Error) => e.message);
+        // One that stays is told once.
+        if (error && error !== this.refreshed.get(instance)?.error) this.p.log(`the usage of ${name} was not read again: ${error}`);
+        this.refreshed.set(instance, { at: this.now(), error });
+      }),
+    );
+  }
+
+  private weekIsOver(name: string): boolean {
+    const account = this.config.accounts[name];
+    return account !== undefined && weekOver(account, account.model, this.snapshot.usage, this.now());
+  }
+
+  /** `taken` are the slots given out in this look. */
+  private hasSlot(name: string, taken: string[] = []): boolean {
+    const inUse = [...this.records.flatMap((r) => r.slot ?? []), ...taken, ...(this.plan && !this.plan.next ? [this.plan.account] : [])];
+    return inUse.length < this.config.maxThreads && inUse.filter((u) => u === name).length < this.config.accounts[name]!.slots;
+  }
+
+  /** An account with a free slot and room in its limits. */
+  private pick(names: string[], model: string | null, what: "card" | "review", taken: string[] = []): string | null {
+    const free = names.filter((n) => this.hasSlot(n, taken) && !this.roomProblem(n, model, what));
+    return byWeekEnd(free, this.config, this.snapshot.usage, this.now())[0] ?? null;
+  }
+
+  // ---- New cards, and updates -------------------------------------------------------------------
+
+  /** Keeps the board from running dry: one session writes new cards when an account is left idle, since no card can start on it. */
+  private async planning(): Promise<void> {
+    if (this.plan && !this.plan.next) return this.followPlan(this.plan);
+    const planner = this.config.planner;
+    if (!planner || this.config.paused || this.machine || (this.plan && this.now() < Date.parse(this.plan.next!) && !this.isDry(this.plan))) return;
+    if ([...this.cards.values()].filter((c) => c.open && c.column === "Ready" && !this.isElsewhere(c)).length >= PLAN_ENOUGH) return;
+    const account = this.pick(planner.accounts ?? Object.keys(this.config.accounts).filter((n) => !this.config.accounts[n]!.reviewer), null, "card");
+    if (!account) return;
+    // Saved first: an attempt whose end is unknown is then found by its title.
+    const plan: Plan = { title: `Plan cards, ${this.stamp().slice(0, 16)}`, account, at: this.stamp(), known: this.pastIdeas(), threadId: null, runId: null, quiet: 0, next: null };
+    this.keep(plan);
+    try {
+      const { model } = this.config.accounts[account]!;
+      const started = await this.p.t3.start({ repo: planner.folder, title: plan.title, message: prompts.planPrompt(this.config.board, this.p.command, planner.brief), account: this.config.accounts[account]!, model });
+      this.keep(Object.assign(plan, started));
+      this.p.log(`planner started on ${account}`);
+    } catch (error) {
+      this.p.log(`planner: ${(error as Error).message}`);
+    }
+  }
+
+  /** The last session wrote cards, and on no computer is one left to start or under way. One at its limit leaves the other accounts idle. */
+  private isDry = (plan: Plan) =>
+    plan.wrote === true &&
+    this.now() - Date.parse(plan.at) >= PLAN_DRY &&
+    this.records.every((r) => r.parked || r.column === "Limited") &&
+    !this.underWayElsewhere().some((c) => c.column === "Working") &&
+    ![...this.cards.values()].some((c) => c.open && c.column === "Ready" && !this.waitsForCards(c));
+
+  private async followPlan(plan: Plan): Promise<void> {
+    if (!plan.threadId) {
+      const there = [...this.snapshot.threads.values()].find((t) => t.title === plan.title && Date.parse(t.createdAt) >= Date.parse(plan.at));
+      if (there) Object.assign(plan, { threadId: there.id, runId: there.latestRunId, quiet: 0 });
+      else if (++plan.quiet >= CUT_AFTER) return this.endPlan(plan, undefined, "did not start", PLAN_FAILED);
+      return this.keep(plan);
+    }
+    const thread = this.snapshot.threads.get(plan.threadId);
+    const state = stateOf(thread, plan.runId);
+    if (state === "gone" || state === "cut") {
+      if (++plan.quiet >= CUT_AFTER) return this.endPlan(plan, thread, `is ${state}`, PLAN_FAILED);
+      return this.keep(plan);
+    }
+    if (state !== "asks") plan.quiet = 0;
+    if (state === "done") {
+      const added = this.pastIdeas().some((n) => !plan.known.includes(n));
+      plan.wrote = added;
+      return this.endPlan(plan, thread, added ? "wrote new cards" : "wrote no card", added ? (this.config.planner?.hours ?? PLAN_HOURS) * 60 * MINUTE : PLAN_NOTHING);
+    }
+    if (state === "failed" || state === "stopped") return this.endPlan(plan, thread, state === "failed" ? `failed: ${thread!.error}` : "was stopped", PLAN_FAILED);
+    const over = this.weekIsOver(plan.account) ? "reached the reserve of its account" : this.now() - Date.parse(plan.at) > PLAN_LONGEST ? "took too long" : state === "asks" && ++plan.quiet >= CUT_AFTER ? "asked something, and nobody answers it" : null;
+    if (!over) {
+      const { limitResetAt, updatedAt } = thread!;
+      const spent = this.isSpent(plan.account);
+      const refilled = state === "limited" && this.isRefilled(plan, thread!, plan.account, spent);
+      if (state === "limited" && !spent && (refilled || this.now() > Date.parse(limitResetAt ?? updatedAt) + RESET_GRACE)) plan.runId = (await this.p.t3.send(plan.threadId, prompts.resumePrompt)).runId;
+      return this.keep(plan);
+    }
+    if (state === "limited") return this.endPlan(plan, thread, over, PLAN_FAILED);
+    // It keeps its slot until it is seen stopped, so that a stop that failed is tried again.
+    this.p.log(`planner ${over}`);
+    this.keep(plan);
+    return this.p.t3.interrupt(plan.threadId, thread!.latestRunId!);
+  }
+
+  private async endPlan(plan: Plan, thread: Thread | undefined, how: string, wait: number): Promise<void> {
+    this.p.log(`planner ${how}`);
+    this.keep(Object.assign(plan, { next: this.stamp(wait) }));
+    if (thread) await this.p.t3.settle(thread);
+  }
+
+  private keep(plan: Plan): void {
+    this.plan = plan;
+    this.p.store.savePlan(plan);
+  }
+
+  private pastIdeas = () => [...this.cards.values()].filter((c) => c.column && c.column !== "Ideas").map((c) => c.number);
+
+  /**
+   * Once a day, merges Dependabot's updates in the repositories of the board: nobody else looks at them.
+   * One with a card under way waits for its end, since a merge would send its author to a rebase.
+   */
+  private async updates(): Promise<void> {
+    // One computer does it for all.
+    if (this.config.machine || this.now() - this.updatedAt < UPDATE_EVERY) return;
+    this.updatedAt = this.now();
+    const note = (error: Error) => void this.p.log(`updates: ${error.message}`);
+    const homes = async (repos: string[]) => {
+      const all = [];
+      for (const repo of new Set(repos)) all.push((await this.p.git.home(repo).catch(note))?.toLowerCase() ?? null);
+      return all;
+    };
+    const names = await homes([...this.cards.values()].flatMap((c) => readSpec(c)?.repo ?? []));
+    const busy = await homes([...this.records.flatMap((r) => r.repo || []), ...this.underWayElsewhere().flatMap((c) => readSpec(c)?.repo ?? [])]);
+    for (const name of new Set([this.config.board.repository.toLowerCase(), ...names])) {
+      if (name && this.isOurs(name) && !busy.includes(name)) for (const line of (await this.p.git.update(name).catch(note)) ?? []) this.p.log(line);
+    }
+  }
+
+  // ---- Threads ---------------------------------------------------------------------------------
+
+  private recordOf = (number: number) => this.records.find((r) => r.number === number);
+  private threadOf = (r: CardRecord) => (r.role === "work" ? r.threadId : r.reviewThreadId);
+  private ownerOf = (r: CardRecord) => (r.role === "work" ? r.account : r.reviewAccount);
+  private reviewerIsThere = (r: CardRecord) => r.reviewThreadId !== null && this.snapshot.threads.has(r.reviewThreadId) && (this.config.accounts[r.reviewAccount ?? ""]?.slots ?? 0) > 0;
+  private stamp = (after = 0) => new Date(this.now() + after).toISOString();
+  private mayRetry = (r: CardRecord) => !r.retryAt || this.now() >= Date.parse(r.retryAt);
+  private recovered = (r: CardRecord) => void Object.assign(r, { failures: 0, badAnswers: 0, retryAt: null, told: null });
+
+  private running(r: CardRecord): boolean {
+    const id = this.threadOf(r);
+    return id !== null && ["busy", "asks", "limited"].includes(stateOf(this.snapshot.threads.get(id), r.runId));
+  }
+
+  private async say(card: Card, r: CardRecord, message: string, round = false): Promise<void> {
+    const thread = this.snapshot.threads.get(this.threadOf(r)!);
+    r.runId = thread?.latestRunId ?? null;
+    r.pending = { kind: "send", message, after: ordinal(r.runId), tried: false, ...(round ? { round, since: this.stamp() } : {}) };
+    r.held = null;
+    this.save();
+    if (r.slot) return this.deliver(card, r);
+  }
+
+  /**
+   * Starts the pending thread or sends the pending message, once the card has a slot. It was saved
+   * first, and is looked for in T3 before a second attempt, so that a crash or an unclear answer
+   * neither loses nor repeats it.
+   */
+  private async deliver(card: Card, r: CardRecord): Promise<void> {
+    const pending = r.pending!;
+    const name = this.ownerOf(r)!;
+    if (!r.slot) {
+      if (this.isExhausted(r)) return this.show(card, r, "Limited");
+      if (!this.config.accounts[name]) return this.park(card, r, "Needs you", `The configuration has no account called ${name} any more.`);
+      if (r.role === "work" && !this.config.accounts[name]!.slots) return this.park(card, r, "Needs you", `The configuration gives ${name} no slot on this computer.`);
+      if (!this.hasSlot(name)) return this.show(card, r, "Working");
+      r.slot = name;
+    }
+    const there = pending.kind === "start" ? [...this.snapshot.threads.values()].find((t) => t.title === pending.title && Date.parse(t.createdAt) >= Date.parse(pending.at)) : undefined;
+    if (!there && this.isExhausted(r)) {
+      // Another reviewer is looked for.
+      if (pending.kind === "start" && r.role === "review" && (this.weekIsOver(name) || (this.mayRetry(r) && this.othersHaveRoom(r)))) Object.assign(r, { slot: null, pending: null, retryAt: null });
+      // An attempt whose end is unknown may have reached the thread, which is then followed, and stopped.
+      const heard = pending.kind === "send" && pending.tried && (await this.p.t3.heard(this.threadOf(r)!, pending.message, pending.after));
+      if (heard) Object.assign(r, { runId: this.snapshot.threads.get(this.threadOf(r)!)?.latestRunId ?? r.runId, pending: null, retryAt: null, quiet: 0, sentAt: this.stamp() });
+      return this.show(card, r, "Limited");
+    }
+    if (!there && !this.mayRetry(r)) return this.show(card, r, this.columnOf(r, "Working"));
+    try {
+      if (pending.kind === "start") {
+        const started = there ? { threadId: there.id, runId: there.latestRunId } : await this.start(card, r, pending.title);
+        if (r.role === "review") r.reviewThreadId = started.threadId;
+        else Object.assign(r, { threadId: started.threadId, baseCommit: null });
+        r.runId = started.runId;
+        this.p.log(`#${r.number} ${r.role} started on ${name}`);
+      } else {
+        const id = this.threadOf(r)!;
+        const heard = pending.tried && (await this.p.t3.heard(id, pending.message, pending.after));
+        pending.tried = true;
+        this.save();
+        r.runId = heard ? (this.snapshot.threads.get(id)?.latestRunId ?? r.runId) : (await this.p.t3.send(id, pending.message)).runId;
+      }
+    } catch (error) {
+      if (!this.failed(card, r, (error as Error).message)) this.show(card, r, this.columnOf(r, "Working"));
+      return;
+    }
+    Object.assign(r, { pending: null, retryAt: null, quiet: 0, sentAt: this.stamp() });
+    return this.show(card, r, "Working");
+  }
+
+  /** The name of a card's branch. Another computer may have started a card of the same subject and pushed nothing yet. */
+  private subjectOf(card: Card): string {
+    const name = slug(card.title);
+    return [...this.cards.values()].some((c) => c.open && c.number !== card.number && slug(c.title) === name) ? `${name}-${card.number}` : name;
+  }
+
+  private async start(card: Card, r: CardRecord, title: string) {
+    const review = r.role === "review";
+    const account = this.config.accounts[this.ownerOf(r)!];
+    if (!account) throw new Error(`no account is called ${this.ownerOf(r)} any more`);
+    // An attempt that failed may have left its branch behind.
+    const branch = await this.p.git.freeBranch(r.repo, review ? `${r.branch}-review` : this.subjectOf(card));
+    if (!review) r.branch = branch;
+    this.save();
+    return this.p.t3.start({
+      repo: r.repo,
+      title,
+      message: review ? prompts.reviewPrompt(card, r, await this.house(r)) : prompts.workPrompt(card, r, await this.house(r)),
+      // By its commit: for a branch, T3 takes what was pushed of it.
+      branch: { name: branch, from: review ? (r.reviewed ??= await this.p.git.tip(r.repo, r.branch)) : r.base },
+      account,
+      model: review ? account.model : r.model,
+    });
+  }
+
+  // ---- The board -------------------------------------------------------------------------------
+
+  /** The column a person moved the card to since the dispatcher last placed it, or null. */
+  private movedByPerson(card: Card, r: CardRecord): Column | null {
+    if (card.column === r.placed) return null;
+    const settled = this.now() - Date.parse(r.movedAt) > MOVE_SETTLES;
+    return settled || card.column !== r.previous ? card.column : null;
+  }
+
+  private tell(r: CardRecord, text: string): void {
+    r.outbox.push({ text, at: this.stamp(), tried: false });
+    this.save();
+  }
+
+  private tellOnce(r: CardRecord, key: string, text: string): void {
+    if (r.told === key) return;
+    r.told = key;
+    this.tell(r, text);
+  }
+
+  /** Leaves the card to a person, and its slot to another card. */
+  private park(card: Card, r: CardRecord, column: Column, comment: string | null): void {
+    const runId = this.snapshot.threads.get(this.threadOf(r) ?? "")?.latestRunId ?? null;
+    Object.assign(r, { parked: true, slot: null, pending: null, landing: false, held: null, retryAt: null, runId });
+    if (comment) this.tell(r, comment);
+    this.show(card, r, column);
+  }
+
+  /** Says where the card belongs. */
+  private show(card: Card, r: CardRecord, column: Column): void {
+    r.column = column;
+    this.save();
+  }
+
+  /** Writes what the board does not have yet: the comments in their order, then the column. */
+  private async write(r: CardRecord): Promise<void> {
+    const card = this.cards.get(r.number);
+    if (!card || (r.placed === r.column && !r.outbox.length && !r.close) || (r.boardRetryAt && this.now() < Date.parse(r.boardRetryAt))) return;
+    try {
+      while (r.outbox.length) {
+        const { text, at, tried } = r.outbox[0]!;
+        if (!tried || !(await this.p.board.hasComment(card, text, at))) {
+          r.outbox[0]!.tried = true;
+          this.save();
+          await this.p.board.comment(card, text);
+        }
+        r.outbox.shift();
+        this.save();
+      }
+      // A card a person took back while GitHub refused the move waits where they put it.
+      if (r.placed !== r.column && !(r.parked && this.movedByPerson(card, r))) {
+        if (card.column !== r.column) await this.p.board.move(card, r.column);
+        Object.assign(r, { placed: r.column, movedAt: this.stamp(), previous: card.column });
+        card.column = r.column;
+        this.p.log(`#${r.number} → ${r.column}`);
+      }
+      // Not where a person took it back.
+      if (r.close && card.column === "Done") {
+        if (card.open) await this.p.board.close(card);
+        r.close = false;
+      }
+      Object.assign(r, { boardErrors: 0, boardRetryAt: null });
+    } catch (error) {
+      r.boardErrors++;
+      r.boardRetryAt = this.stamp(Math.min(2 ** (r.boardErrors - 1), BOARD_PAUSE) * MINUTE);
+      if (r.boardErrors === 1) this.p.log(`#${r.number}: the board will be told later: ${(error as Error).message}`);
+    }
+    this.save();
+  }
+
+  /** Puts the card's threads away in T3. One that still runs is left: a person closed the card under it. */
+  private async settle(r: CardRecord): Promise<void> {
+    for (const id of [r.threadId, r.reviewThreadId]) {
+      const thread = this.snapshot.threads.get(id ?? "");
+      if (!thread || stateOf(thread, null) === "busy") continue;
+      await this.p.t3.settle(thread).catch((error: Error) => this.p.log(`#${r.number}: ${error.message}`));
+    }
+  }
+
+  private drop(r: CardRecord, why: string): void {
+    this.records = this.records.filter((x) => x !== r);
+    this.save();
+    this.p.log(`#${r.number} ${why}: no longer followed`);
+  }
+
+  private save(): void {
+    this.p.store.save(this.records);
+  }
+}
+
+function readSpec(card: Card): CardSpec | null {
+  try {
+    return parseCard(card.body);
+  } catch {
+    return null;
+  }
+}
+
+/** Working counts too: it is where a person drags a card they want to see worked on. */
+const isGo = (column: Column | null) => column === "Ready" || column === "Working";
+
+const noUsage = (names: string[]) => `T3 has reported no usage for ${names.join(", ")} for ${TELL_QUIET / 60} hours. Check in T3 that the account is signed in.`;
+
+const blank = (card: Card): CardRecord => ({
+  number: card.number, role: "work", account: "", slot: null, model: "", branch: "", base: "", baseCommit: null, tip: null, repo: "", touches: [], machine: machineOf(card.body),
+  threadId: null, reviewAccount: null, reviewThreadId: null, runId: null, rounds: 0,
+  failures: 0, badAnswers: 0, retryAt: null, errors: 0, absent: 0, quiet: 0, seen: null, told: null,
+  pending: null, parked: false, column: "Ready", placed: card.column, previous: null, movedAt: new Date(0).toISOString(), sentAt: new Date(0).toISOString(),
+  outbox: [], boardErrors: 0, boardRetryAt: null,
+});
+
+const lines = (title: string, value: unknown) => {
+  const all = (Array.isArray(value) ? value : [value]).filter((v) => v !== null && v !== undefined && v !== "").map((v) => (typeof v === "string" ? v : JSON.stringify(v)));
+  return all.length ? `\n\n${title}:\n${all.map((v) => `- ${v}`).join("\n")}` : "";
+};
+
+const pullOf = (result: Record<string, unknown>) => (typeof result.pullRequest === "string" && result.pullRequest ? result.pullRequest : null);
+
+/** Whether these name the repository, called owner/name, or its owner. */
+const isOf = (repository: string, names: string[]) => {
+  const name = repository.toLowerCase();
+  return names.some((n) => [name, name.split("/")[0]].includes(n.toLowerCase()));
+};
+
+/** What people need, for the card. */
+function brief(result: Record<string, unknown>): string {
+  const pull = pullOf(result);
+  return `${result.summary ?? ""}${pull ? `\n\nPull request: ${pull}` : ""}${lines("Friction", result.friction)}${lines("Next", result.next)}`;
+}
+
+/** All of it, for the reviewer. */
+const report = (result: Record<string, unknown>) => `${result.summary ?? ""}${lines("Notes", result.notes)}${lines("Checks", result.checks)}`;

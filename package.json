@@ -1,0 +1,18 @@
+{
+  "name": "agent-board",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Starts the cards of a GitHub Project as T3 Code threads, and keeps them going across usage limits.",
+  "license": "MIT",
+  "type": "module",
+  "bin": { "agent-board": "bin/agent-board.ts" },
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --test test/*.test.ts"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.2",
+    "typescript": "7.0.2"
+  }
+}

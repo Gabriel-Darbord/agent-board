@@ -1,0 +1,85 @@
+# Cards
+
+A card is an issue of the board's repository, added to the GitHub Project.
+Drafts are left alone. The [front page](../README.md#the-board) says what each column
+means and who moves a card there.
+
+*Needs you* has two cases, and the last comment on the issue says which one:
+
+- The agent asks a question: answer it in its T3 thread. The card goes on by
+  itself.
+- The agent stopped: write to it in its T3 thread, or comment on the issue and
+  move the card to Ready. The same thread goes on.
+
+To put a card aside, move it to Ideas. Its thread stays in T3 Code, and a
+running agent finishes its turn. Ready goes on with that thread.
+
+## Write a card
+
+A card is a whole project, not a task: one agent session does all of it, and one
+other reviews it. Put work on the same thing in one card, as parts in their
+order. To give a card in *To merge* more to do, add the parts to its issue and
+move it to Ready: the same sessions go on. Once a card is Done,
+reopen its issue first; it then starts afresh.
+
+The issue says what to do and how to tell that it is right, in few words: the
+agent finds the rest. A block says where:
+
+````markdown
+Goal, parts, limits, and the check that decides.
+
+```card
+repo: ~/projects/parser
+accounts: claude, codex
+depends: #3
+touches: src/core
+```
+````
+
+Only `repo` is required: the root of a Git repository, which becomes a project
+of its own in T3 Code. `base` is the branch to start from, `model` replaces
+the account's own and needs `accounts`, `depends` waits for those cards to be
+Done, and two cards whose `touches` overlap never run together on one computer.
+
+## From a card to a branch
+
+1. The work runs in a T3 thread, in its own worktree and branch. The branch is
+   named after what the card is about: `say-why-it-failed` for "Parser: say why
+   it failed". An agent that stops with parts left is sent on with them in that
+   thread.
+2. Another provider reviews it, in a worktree of its own. When that provider has
+   no room left or no free slot, another session of the author's provider does it
+   instead. A later round waits 15 minutes for the reviewer that knows the work.
+3. Its findings go back to the author, `reviewRounds` times at most. Once the
+   work went back twice, only what users would meet, or what a fix broke, is a
+   finding.
+4. In a GitHub repository of the board's owner, or one that `lands` names in
+   `config.json`, by its owner or as `owner/name`, the dispatcher then merges the
+   pull request at the reviewed commit, once its workflows passed: one commit,
+   with the pull request's title. When the workflows of the default branch passed
+   too, it closes the issue and settles the threads in T3 Code. A rebase or a
+   failed workflow goes back to the author, and what changes is reviewed again.
+5. In a repository that `sends` names in the same way, or in any other on GitHub
+   with `"sends": true`, the author opens the pull request once its work is
+   reviewed, and the card waits in *To merge*. Answer the maintainers yourself;
+   for changes they ask for, comment on the card and move it to Ready.
+6. Anywhere else, and in a clone whose `origin` is a fork, the card waits in
+   *To merge*, with a draft pull request or a local branch. Once you merged it,
+   the dispatcher closes the issue. Close it yourself for a squash outside GitHub,
+   or when `origin` is a fork.
+
+The comments on the card are short: what the work brings, what a review found,
+which tool failed, and what could come next. The checks and the evidence are in
+the T3 threads.
+
+A card keeps its thread and its place through a limit. T3 Code restarts the
+thread at the reset (Settings → Threads → Resume after usage limits); ten
+minutes later, the dispatcher does it if T3 Code did not. When you refill an
+account before its reset, the dispatcher restarts the thread within a few
+minutes: it has T3 Code read the usage of each account again every ten minutes,
+and that of an account at a limit every two.
+
+Anything else that fails, such as a provider, the network or T3 Code itself, is
+tried again after 5 minutes, then 30, then every hour. The card says so from the
+third failure, keeps its slot, and gives it up after 24. Moving it to Ready
+tries at once.
