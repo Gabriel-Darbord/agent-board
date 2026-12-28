@@ -20,6 +20,8 @@ export interface Git {
    * default branch is `base`, where the work started.
    */
   landed(repo: string, branch: string, commit: string, base: string): Promise<string | null>;
+  /** Our open pull request from a branch, in this repository or a fork of it, or null. */
+  open(repo: string, branch: string): Promise<OpenPull | null>;
   /** The checks of a commit of the remote's default branch. */
   checks(repo: string, commit: string): Promise<Checks>;
   /** Merges a pull request as one commit, unless its branch holds another commit than this one. */
@@ -48,6 +50,8 @@ export type Way =
    * `pull` is the open pull request that brings this very commit to the default branch.
    */
   | { at: "foreign" | "behind" | "ready"; checks: Checks; pull: number | null };
+/** `asks`: what its maintainers wrote there, oldest first. */
+export type OpenPull = { url: string; head: string; base: string; conflicts: boolean; asks: { url: string; at: string }[] };
 /** `none`: the repository has workflows, and none ran on the commit yet. */
 export type Checks = "passed" | "running" | "none" | { failed: string[] };
 
@@ -168,6 +172,13 @@ export const realGit: Git = {
     }
     return null;
   },
+  async open(repo, branch) {
+    const name = await nameOf(repo);
+    if (!name) return null;
+    const [owner, project] = name.split("/");
+    const answer = JSON.parse(await exec("gh", ["api", "graphql", "-f", `query=${OPEN_PULLS}`, "-f", `owner=${owner}`, "-f", `name=${project}`, "-f", `branch=${branch}`])) as { data: { repository: { pullRequests: { nodes: PullNode[] } } } };
+    return openOf(answer.data.repository.pullRequests.nodes);
+  },
   async checks(repo, commit) {
     await git(repo, "fetch", "--quiet", "origin");
     return checks(repo, commit, short(await defaultBranch(repo)));
@@ -247,6 +258,42 @@ export function pullsOf(pulls: Pull[], commit: string, main: string): { merged: 
   const its = pulls.filter((p) => p.head.sha === commit);
   const merged = its.find((p) => p.merged_at && p.merge_commit_sha);
   return { merged: merged ? { commit: merged.merge_commit_sha!, base: merged.base.ref } : null, open: its.find((p) => p.state === "open" && p.base.ref === main)?.number ?? null };
+}
+
+const OPEN_PULLS = `query($owner: String!, $name: String!, $branch: String!) { repository(owner: $owner, name: $name) {
+  pullRequests(headRefName: $branch, states: OPEN, last: 20) { nodes {
+    url viewerDidAuthor mergeable headRefOid baseRefName
+    comments(last: 50) { nodes { url createdAt viewerDidAuthor authorAssociation author { __typename } } }
+    reviews(last: 50) { nodes { url submittedAt state viewerDidAuthor authorAssociation author { __typename } comments { totalCount } } }
+  } }
+} }`;
+interface Said {
+  url: string;
+  viewerDidAuthor: boolean;
+  authorAssociation: string;
+  author: { __typename: string } | null;
+}
+export interface PullNode {
+  url: string;
+  viewerDidAuthor: boolean;
+  /** UNKNOWN while GitHub works it out. */
+  mergeable: "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
+  headRefOid: string;
+  baseRefName: string;
+  comments: { nodes: (Said & { createdAt: string })[] };
+  reviews: { nodes: (Said & { submittedAt: string | null; state: string; comments: { totalCount: number } })[] };
+}
+
+/** Only who may write to the repository is heard: an agent acts on it, and anybody can comment. */
+export function openOf(pulls: PullNode[]): OpenPull | null {
+  // Another fork can have a branch of the same name.
+  const pull = pulls.findLast((p) => p.viewerDidAuthor);
+  if (!pull) return null;
+  const counts = (s: Said) => !s.viewerDidAuthor && s.author?.__typename === "User" && ["OWNER", "MEMBER", "COLLABORATOR"].includes(s.authorAssociation);
+  // An approval asks for nothing, unless it has remarks on the code.
+  const reviews = pull.reviews.nodes.filter((r) => counts(r) && r.submittedAt && (r.comments.totalCount > 0 || ["CHANGES_REQUESTED", "COMMENTED"].includes(r.state)));
+  const asks = [...pull.comments.nodes.filter(counts).map((c) => ({ url: c.url, at: c.createdAt })), ...reviews.map((r) => ({ url: r.url, at: r.submittedAt! }))];
+  return { url: pull.url, head: pull.headRefOid, base: pull.baseRefName, conflicts: pull.mergeable === "CONFLICTING", asks: asks.sort((a, b) => Date.parse(a.at) - Date.parse(b.at)) };
 }
 
 /** A run of a workflow, whose conclusion leaves out the jobs that may fail. */

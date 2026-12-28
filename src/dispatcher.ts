@@ -56,6 +56,8 @@ const PLAN_LONGEST = 8 * 60 * MINUTE;
 const PLAN_ENOUGH = 3;
 /** Between two attempts to wake a computer that has cards: one that a person put to sleep is not woken every minute. */
 const WAKE_EVERY = 60 * MINUTE;
+/** Between two looks at an open pull request that waits for its maintainers. */
+const HEAR_EVERY = 15 * MINUTE;
 const UPDATE_EVERY = 24 * 60 * MINUTE;
 const MAX_ERRORS = 30;
 
@@ -130,6 +132,8 @@ export class Dispatcher {
   /** Holds new cards and planning sessions; what has started goes on, reviews included. */
   private machine: string | null = null;
   private updatedAt = -Infinity;
+  /** When the open pull request of a card was last looked at. */
+  private readonly listened = new Map<number, number>();
   /** When each other computer was last woken, and for which cards. */
   private readonly woken = new Map<string, { at: number; cards: Set<number> }>();
   private readonly closed = new Set<number>();
@@ -447,13 +451,21 @@ export class Dispatcher {
       // A rebase for each time the default branch moves is no bad answer.
       if (tip !== r.passed) r.badAnswers = 0;
       if (!house.lands) {
+        // Its author was asked for more, and only brought the default branch in: that is not sent yet.
+        const unsent = house.sends && !r.asked && tip !== r.passed;
         r.passed = tip;
+        if (unsent) {
+          this.recovered(r);
+          r.asked = prompts.toSend(r);
+          return this.say(card, r, prompts.askedPrompt(r.asked));
+        }
         const pull = pullOf(result);
         if (!pull) return this.correct(card, r, "Your last message names no pull request.", `\n\n${prompts.toSend(r)}`);
         this.recovered(r);
+        const how = !r.heard ? "opened" : r.asked ? "updated" : "left as it was";
         r.asked = null;
         // No review follows, so the card has what a reviewer would have read.
-        return this.park(card, r, "To merge", `**Pull request opened**: ${pull}${lines("Notes", result.notes)}${lines("Friction", result.friction)}${lines("Next", result.next)}`);
+        return this.park(card, r, "To merge", `**Pull request ${how}**: ${pull}${lines("Notes", result.notes)}${lines("Friction", result.friction)}${lines("Next", result.next)}`);
       }
       const more = `${lines("Friction", result.friction)}${lines("Next", result.next)}`.trim();
       if (more) this.tell(r, more);
@@ -462,6 +474,8 @@ export class Dispatcher {
     }
     if (since && "base" in since && since.stale) return this.correct(card, r, prompts.stalePrompt(r));
     if (since && "base" in since) Object.assign(r, { baseCommit: since.base, merged: null });
+    // It may have brought the default branch in, which is not its own work.
+    if (house.sends) r.baseCommit = (await this.p.git.start(r.repo, thread.worktree!, r.base)) ?? r.baseCommit;
     this.tell(r, `**Work done by ${r.account}${pullOf(result) ? "" : `, on \`${r.branch}\``}.** ${brief(result)}`);
     this.recovered(r);
     // Work nobody reviewed waits for a person.
@@ -488,9 +502,27 @@ export class Dispatcher {
       throw error;
     });
     const merged = await this.p.git.landed(r.repo, r.branch, commit, r.base);
-    if (!merged) return;
+    if (!merged) return this.hear(card, r);
     r.close = true;
     this.park(card, r, "Done", `**On the default branch**, as \`${merged}\`.`);
+  }
+
+  /** Sends the author back to its open pull request when a maintainer wrote there, or when it conflicts. */
+  private async hear(card: Card, r: CardRecord): Promise<void> {
+    if (r.role !== "work" || this.now() < (this.listened.get(r.number) ?? -Infinity) + HEAR_EVERY || !(await this.sends(r))) return;
+    this.listened.set(r.number, this.now());
+    const pull = await this.p.git.open(r.repo, r.branch);
+    if (!pull) return;
+    // What was there when its author was last written to, it could read.
+    r.heard ??= r.sentAt;
+    const asks = pull.asks.filter((a) => Date.parse(a.at) > Date.parse(r.heard!));
+    if (!asks.length && !(pull.conflicts && r.conflicted !== pull.head)) return this.save();
+    const what = [...(asks.length ? [`Its maintainers wrote on ${pull.url}:\n${asks.map((a) => `- ${a.url}`).join("\n")}`] : []), ...(pull.conflicts ? [`${asks.length ? "It" : pull.url} conflicts with \`${pull.base}\`.`] : [])].join("\n\n");
+    if (asks.length) r.heard = asks.at(-1)!.at;
+    if (pull.conflicts) r.conflicted = pull.head;
+    // Started afresh, the card would open a second pull request.
+    if (!this.snapshot.threads.has(r.threadId ?? "")) return this.park(card, r, "Needs you", `${what}\n\n${lost(r)}`);
+    this.park(card, r, "Ready", what);
   }
 
   /** A card already started that has no slot: its turn is to be written to, or its reviewer to be found. */
@@ -724,7 +756,7 @@ export class Dispatcher {
     const busy = [...this.records.filter((r) => !r.parked), ...others.flatMap((c) => readSpec(c) ?? [])];
     for (const card of this.cards.values()) {
       const record = this.recordOf(card.number);
-      const wanted = record ? record.parked && isGo(this.movedByPerson(card, record)) : card.column === "Ready";
+      const wanted = record ? record.parked && (isGo(this.movedByPerson(card, record)) || (record.column === "Ready" && card.column === "Ready")) : card.column === "Ready";
       if (!wanted) continue;
       if (this.isElsewhere(card)) {
         // Both dispatchers can look in the same minute: of two cards on the same files, the higher one starts.

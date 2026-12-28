@@ -166,6 +166,9 @@ export interface CardRecord {
   answered?: string | null;
   /** What the author was asked after the last review, until it has done it. */
   asked?: string | null;
+  /** Up to when the author was sent what the maintainers wrote on its pull request, and the commit it was asked to free of conflicts. */
+  heard?: string | null;
+  conflicted?: string | null;
   /** The issue is to be closed. */
   close?: boolean;
   repo: string;
@@ -198,7 +201,7 @@ export interface CardRecord {
   told: string | null;
   /** A start or a message on its way. */
   pending: Pending | null;
-  /** Nothing happens until a person moves the card. */
+  /** Nothing happens until a person moves the card, or, in Ready, until it has a slot again. */
   parked: boolean;
   /** Where the card belongs; where the board has it, as far as the dispatcher knows; and before that. */
   column: Column;

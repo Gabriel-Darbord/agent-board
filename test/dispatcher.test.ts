@@ -1299,6 +1299,118 @@ test("changes the maintainers ask for are no round of fixes", async () => {
   assert.equal(f.records()[0]!.rounds, 0);
 });
 
+const PULL = "https://github.com/pharo-project/pharo/pull/1";
+const opened = { ...DONE, pullRequest: PULL };
+/** A card whose pull request is open in the repository of somebody else. */
+async function sent() {
+  const f = await reviewed((f) => {
+    f.remote.owner = "pharo-project";
+    f.config.sends = true;
+  });
+  await answer(f, "#1", "card-result", opened);
+  assert.equal(f.column(1), "To merge");
+  f.remote.open = { url: PULL, head: TIP, base: "main", conflicts: false, asks: [] };
+  return f;
+}
+const ask = (f: ReturnType<typeof fakes>, url: string) => f.remote.open!.asks.push({ url, at: new Date(f.clock.now).toISOString() });
+
+test("what a maintainer writes brings the card back to its author, once, and the pull request is updated after a review", async () => {
+  const f = await sent();
+  await f.pass(40);
+  assert.equal(f.column(1), "To merge");
+  ask(f, `${PULL}#review-1`);
+  await f.pass(20);
+  assert.equal(f.column(1), "Working");
+  assert.equal(f.comments.at(-1)!.text, `Its maintainers wrote on ${PULL}:\n- ${PULL}#review-1`);
+  assert.match(f.sent.at(-1)!.message, /put back to Ready[^]*Push nothing[^]*When maintainers wrote on it/);
+  assert.equal(f.started.length, 2, "the same thread goes on");
+  f.tips.set("card-1", "what they asked for");
+  await answer(f, "#1", "card-result", opened);
+  await answer(f, "Review", "card-review", PASS);
+  assert.match(f.sent.at(-1)!.message, /update it when it is open already/);
+  await answer(f, "#1", "card-result", opened);
+  assert.match(f.comments.at(-1)!.text, /^\*\*Pull request updated\*\*/);
+  const { length } = f.sent;
+  await f.pass(60);
+  assert.equal(f.column(1), "To merge");
+  assert.equal(f.sent.length, length, "it was heard");
+  // While its author is at it, one more is for later.
+  ask(f, `${PULL}#comment-2`);
+  await f.pass(20);
+  ask(f, `${PULL}#comment-3`);
+  await answer(f, "#1", "card-result", opened);
+  assert.equal(f.column(1), "To merge");
+  assert.match(f.comments.at(-1)!.text, /^\*\*Pull request left as it was\*\*/);
+  await f.pass(20);
+  assert.equal(f.comments.at(-1)!.text, `Its maintainers wrote on ${PULL}:\n- ${PULL}#comment-3`);
+});
+
+test("maintainers can ask as often as they want", async () => {
+  const f = await sent();
+  for (let i = 0; i < 6; i++) {
+    ask(f, `${PULL}#${i}`);
+    await f.pass(20);
+    f.tips.set("card-1", `change ${i}`);
+    await answer(f, "#1", "card-result", opened);
+    await answer(f, "Review", "card-review", PASS);
+    await answer(f, "#1", "card-result", opened);
+    assert.equal(f.column(1), "To merge");
+    assert.match(f.comments.at(-1)!.text, /updated/);
+  }
+});
+
+test("a conflict goes to the author once for each commit, and its merge is pushed without a review when the work is the same", async () => {
+  const f = await sent();
+  f.remote.open!.conflicts = true;
+  await f.pass(20);
+  assert.equal(f.column(1), "Working");
+  assert.equal(f.comments.at(-1)!.text, `${PULL} conflicts with \`main\`.`);
+  // It could not.
+  await answer(f, "#1", "card-result", opened);
+  await f.pass(60);
+  assert.equal(f.column(1), "To merge");
+  f.remote.open!.head = "pushed by a maintainer";
+  await f.pass(20);
+  assert.equal(f.column(1), "Working");
+  f.tips.set("card-1", "merged");
+  f.remote.same = true;
+  const { length } = f.started;
+  await answer(f, "#1", "card-result", opened);
+  assert.match(f.sent.at(-1)!.message, /update it when it is open already/);
+  await answer(f, "#1", "card-result", opened);
+  assert.equal(f.column(1), "To merge");
+  assert.equal(f.started.length, length);
+});
+
+test("a card that a maintainer sent back waits for room like any other, and a person can take it", async () => {
+  const f = await sent();
+  f.config.paused = true;
+  ask(f, `${PULL}#1`);
+  await f.pass(30);
+  assert.equal(f.column(1), "Ready");
+  f.restart();
+  await f.pass(30);
+  assert.equal(f.comments.filter((c) => /maintainers wrote/.test(c.text)).length, 1);
+  f.cards[0]!.column = "To merge";
+  await f.pass(3);
+  f.config.paused = false;
+  await f.pass(30);
+  assert.equal(f.column(1), "To merge", "a person answered them");
+  ask(f, `${PULL}#2`);
+  await f.pass(20);
+  assert.equal(f.column(1), "Working");
+});
+
+test("without its thread, what a maintainer asks goes to a person instead of a second pull request", async () => {
+  const f = await sent();
+  f.threads.delete(f.titled("#1").id);
+  ask(f, `${PULL}#1`);
+  await f.pass(30);
+  assert.equal(f.column(1), "Needs you");
+  assert.match(f.comments.at(-1)!.text, /maintainers wrote[^]*was deleted or archived/);
+  assert.equal(f.started.length, 2);
+});
+
 test("what a review asked for reaches its author after a detour through Ideas or Needs you", async () => {
   for (const [through, verdict, asked] of [["Ideas", CHANGES, /breaks on empty/], ["Needs you", CHANGES, /breaks on empty/], ["Ideas", PASS, /open the pull request/]] as const) {
     const f = await reviewed((f) => {
