@@ -1041,11 +1041,11 @@ test("an agent that stops with parts left goes on in its thread, as long as it a
 });
 
 /** A card whose work and review are over, in a repository of the board's owner. */
-async function reviewed(change = (_: ReturnType<typeof fakes>) => {}) {
+async function reviewed(change = (_: ReturnType<typeof fakes>) => {}, spec = "") {
   const f = fakes((c) => (c.reviewRounds = 2));
   f.remote.owner = "O";
   change(f);
-  f.card(1);
+  f.card(1, spec);
   f.card(2, "depends: #1");
   await f.tick();
   await answer(f, "#1", "card-result", DONE);
@@ -1302,11 +1302,11 @@ test("changes the maintainers ask for are no round of fixes", async () => {
 const PULL = "https://github.com/pharo-project/pharo/pull/1";
 const opened = { ...DONE, pullRequest: PULL };
 /** A card whose pull request is open in the repository of somebody else. */
-async function sent() {
+async function sent(spec = "") {
   const f = await reviewed((f) => {
     f.remote.owner = "pharo-project";
     f.config.sends = true;
-  });
+  }, spec);
   await answer(f, "#1", "card-result", opened);
   assert.equal(f.column(1), "To merge");
   f.remote.open = { url: PULL, head: TIP, base: "main", closedAt: null, conflicts: false, asks: [] };
@@ -1449,6 +1449,7 @@ test("without its thread or its slots, what a maintainer asks goes to a person i
 
 test("a pull request closed without a merge ends its card after a day, unless it is opened again", async () => {
   const f = await sent();
+  f.cards[1]!.open = false;
   f.remote.open!.closedAt = new Date(f.clock.now).toISOString();
   await f.pass(600);
   assert.equal(f.column(1), "To merge");
@@ -1471,6 +1472,60 @@ test("a question of a maintainer waits for a person, and a merge ends the card m
   f.remote.merged.push(TIP);
   await f.pass(2);
   assert.equal(f.column(1), "Done");
+});
+
+test("what the author did before its question is sent once a person answered", async () => {
+  const f = await sent();
+  ask(f, `${PULL}#1`);
+  await f.pass(20);
+  f.tips.set("card-1", "a part");
+  await answer(f, "#1", "card-result", { ...DONE, status: "blocked", summary: "Is the other one wanted?" });
+  await f.pass(30);
+  assert.equal(f.column(1), "Needs you");
+  f.cards[0]!.column = "To merge";
+  await f.pass(20);
+  assert.match(f.sent.at(-1)!.message, /finish what you were asked before/);
+  await answer(f, "#1", "card-result", opened);
+  await answer(f, "Review", "card-review", PASS);
+  await answer(f, "#1", "card-result", opened);
+  const { length } = f.sent;
+  await f.pass(60);
+  assert.equal(f.column(1), "To merge");
+  assert.equal(f.sent.length, length);
+});
+
+test("a pull request merged without the newest commits goes to a person, once", async () => {
+  const f = await sent();
+  ask(f, `${PULL}#1`);
+  await f.pass(20);
+  f.tips.set("card-1", "a part");
+  await answer(f, "#1", "card-result", { ...DONE, status: "blocked", summary: "Is the other one wanted?" });
+  f.remote.merged.push(TIP);
+  await f.pass(60);
+  assert.equal(f.column(1), "Needs you");
+  assert.equal(f.comments.filter((c) => /without the newer commits/.test(c.text)).length, 1);
+});
+
+test("what a maintainer asks waits for a card that writes the same files", async () => {
+  const f = await sent("touches: src");
+  f.card(3, "touches: src/core");
+  await f.pass(2);
+  assert.equal(f.column(3), "Working");
+  ask(f, `${PULL}#1`);
+  await f.pass(60);
+  assert.equal(f.column(1), "To merge");
+  f.finish(f.titled("#3"), "card-result", { ...DONE, status: "blocked" });
+  await f.pass(3);
+  assert.equal(f.column(1), "Working");
+});
+
+test("a card that waits for refused work does not start by itself", async () => {
+  const f = await sent();
+  f.remote.open!.closedAt = new Date(f.clock.now).toISOString();
+  await f.pass(1500);
+  assert.equal(f.column(1), "Needs you");
+  assert.match(f.comments.at(-1)!.text, /#2 waits for this card/);
+  assert.equal(f.column(2), "Ready");
 });
 
 test("what a review asked for reaches its author after a detour through Ideas or Needs you", async () => {

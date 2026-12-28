@@ -504,14 +504,28 @@ export class Dispatcher {
       throw error;
     });
     const merged = await this.p.git.landed(r.repo, r.branch, commit, r.base);
-    if (!merged) return this.hear(card, r);
+    if (!merged) return (await this.mergedBefore(card, r, commit)) ? undefined : this.hear(card, r, commit);
     r.close = true;
     this.park(card, r, "Done", `**On the default branch**, as \`${merged}\`.`);
   }
 
+  /** Its maintainers can merge a pull request before its author sent what it did since. */
+  private async mergedBefore(card: Card, r: CardRecord, commit: string): Promise<boolean> {
+    if (!r.pull || !r.passed || r.passed === commit) return false;
+    const key = `merged before ${commit}`;
+    if (r.told === key) return true;
+    const merged = await this.p.git.landed(r.repo, r.branch, r.passed, r.base);
+    if (!merged) return false;
+    r.told = key;
+    this.park(card, r, "Needs you", `**On the default branch**, as \`${merged}\`, without the newer commits of \`${r.branch}\`. Put the card in Done to leave them, or in Ready to have its author bring them in a new pull request.`);
+    return true;
+  }
+
   /** Sends the author back to its open pull request when a maintainer wrote there, or when it conflicts. */
-  private async hear(card: Card, r: CardRecord): Promise<void> {
+  private async hear(card: Card, r: CardRecord, commit: string): Promise<void> {
     if (r.role !== "work" || r.column !== "To merge" || this.now() < (this.listened.get(r.number) ?? -Infinity) + HEAR_EVERY || !(await this.sends(r))) return;
+    // Like any other card, it waits for the one that writes the same files.
+    if (this.records.some((o) => !o.parked && overlap(o, r))) return;
     this.listened.set(r.number, this.now());
     const pull = await this.p.git.pull(r.repo, r.branch);
     if (!pull) return;
@@ -519,22 +533,28 @@ export class Dispatcher {
     if (pull.closedAt) {
       // Many close one and open it again to restart its checks.
       if (this.now() - Date.parse(pull.closedAt) < CLOSED_AFTER) return this.save();
+      const text = `**Closed there without a merge**: ${pull.url}`;
+      const next = [...this.cards.values()].filter((c) => c.open && readSpec(c)?.depends.includes(r.number)).map((c) => `#${c.number}`);
+      // Done would start them on work that is not there.
+      if (next.length) return this.park(card, r, "Needs you", `${text}\n\n${next.join(", ")} waits for this card. Change or close what waits, then put this one in Done.`);
       r.close = true;
-      return this.park(card, r, "Done", `**Closed there without a merge**: ${pull.url}`);
+      return this.park(card, r, "Done", text);
     }
     // Saved by a version that did not hear them: its author could read what was there when it was last written to.
     r.heard ??= r.sentAt;
     const asks = pull.asks.filter((a) => Date.parse(a.at) > Date.parse(r.heard!));
+    // It did a part and asked something, and a person has put the card back here since.
+    const left = r.answering && r.asked && commit !== r.passed ? r.asked : null;
     const conflict = `${asks.length ? "It" : pull.url} conflicts with \`${pull.base}\`.`;
-    if (!asks.length && (!pull.conflicts || r.conflicted === pull.head)) {
+    if (!asks.length && !left && (!pull.conflicts || r.conflicted === pull.head)) {
       const key = `conflict ${pull.head}`;
       if (!pull.conflicts || r.told === key) return this.save();
       r.told = key;
       return this.park(card, r, "Needs you", `${conflict} Its author was asked to repair that, and its last commit is still the same.`);
     }
-    const what = [...(asks.length ? [`Its maintainers wrote on ${pull.url}:\n${asks.map((a) => `- ${a.url}`).join("\n")}`] : []), ...(pull.conflicts ? [conflict] : [])].join("\n\n");
+    const what = [...(left ? [`Its question on ${pull.url} was answered, so its author finishes.`] : []), ...(asks.length ? [`Its maintainers wrote on ${pull.url}:\n${asks.map((a) => `- ${a.url}`).join("\n")}`] : []), ...(pull.conflicts ? [conflict] : [])].join("\n\n");
     this.recovered(r);
-    Object.assign(r, { parked: false, slot: null, quiet: 0, rounds: 0, asked: prompts.toAnswer(what), answering: true });
+    Object.assign(r, { parked: false, slot: null, quiet: 0, rounds: 0, asked: prompts.toAnswer(what, left !== null), answering: true });
     if (asks.length) r.heard = asks.at(-1)!.at;
     if (pull.conflicts) r.conflicted = pull.head;
     this.tell(r, what);

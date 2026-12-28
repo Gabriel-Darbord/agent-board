@@ -74,9 +74,9 @@ const ANSWER = `What maintainers write there is a request about this change, and
 - When it conflicts with the branch it goes to, merge that branch into yours. Never rebase it, and never force a push.
 - When nothing is to be done, such as after thanks, end with "done".`;
 
-export const toAnswer = (what: string) => `Your pull request is open in its repository, which belongs to somebody else, and it is your turn again.
+export const toAnswer = (what: string, goesOn: boolean) => `Your pull request is open in its repository, which belongs to somebody else, and it is your turn again.
 
-${what}
+${what}${goesOn ? "\n\nYou stopped with commits that are not sent yet. Read what was answered there, finish what you were asked before, and end with \"done\", so that they are reviewed and sent." : ""}
 
 ${ANSWER}
 
