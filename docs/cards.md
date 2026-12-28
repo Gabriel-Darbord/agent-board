@@ -49,7 +49,9 @@ Done, and two cards whose `touches` overlap never run together on one computer.
    thread.
 2. Another provider reviews it, in a worktree of its own. When that provider has
    no room left or no free slot, another session of the author's provider does it
-   instead. A later round waits 15 minutes for the reviewer that knows the work.
+   instead. When a review fails twice in a row, it goes once to another account,
+   of another provider if possible: some refuse to review network or security
+   code. A later round waits 15 minutes for the reviewer that knows the work.
 3. Its findings go back to the author, `reviewRounds` times at most. Once the
    work went back twice, only what users would meet, or what a fix broke, is a
    finding.

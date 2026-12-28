@@ -1622,6 +1622,76 @@ test("the author's provider reviews when the week of the other one is over", asy
   }
 });
 
+test("a review that fails twice in a row goes to another account, once", async () => {
+  const f = fakes();
+  const refuse = () => {
+    for (const t of f.threads.values()) if (t.title.startsWith("Review") && t.status === "running") Object.assign(t, { status: "failed", errorClass: "provider_error", error: "This content was flagged" });
+  };
+  const reviews = () => f.started.filter((s) => s.title.startsWith("Review")).map((s) => s.instance);
+  f.card(1, "accounts: claude");
+  await f.tick();
+  f.finish(f.titled("#1"), "card-result", DONE);
+  await f.tick();
+  refuse();
+  await f.pass(4);
+  assert.deepEqual(reviews(), ["codex-1"], "the first failure is tried again in its thread");
+  await f.pass(4);
+  refuse();
+  await f.pass(3);
+  assert.deepEqual(reviews(), ["codex-1", "claude-1"]);
+  assert.equal(f.column(1), "Working");
+  for (let i = 0; i < 4; i++) {
+    refuse();
+    await f.pass(70);
+  }
+  assert.deepEqual(reviews(), ["codex-1", "claude-1"], "the other one keeps it");
+  f.finish([...f.threads.values()].at(-1)!, "card-review", PASS);
+  await f.tick();
+  assert.equal(f.column(1), "To merge");
+});
+
+test("a review that fails stays where it is while no other account has room", async () => {
+  const f = fakes();
+  f.card(1, "accounts: claude");
+  await f.tick();
+  f.finish(f.titled("#1"), "card-result", DONE);
+  await f.tick();
+  f.usage.get("claude-1")![0]!.usedPercent = 100;
+  const fail = () => Object.assign(f.titled("Review"), { status: "failed", errorClass: "provider_error", error: "down" });
+  fail();
+  await f.pass(8);
+  fail();
+  await f.pass(3);
+  assert.equal(f.started.length, 2);
+  f.usage.get("claude-1")![0]!.usedPercent = 0;
+  await f.pass(3);
+  assert.equal(f.started.at(-1)!.instance, "claude-1", "it goes there once it has");
+});
+
+test("a review that fails leaves its provider, and comes back when the week of the other one is over", async () => {
+  const f = fakes((c) => {
+    c.accounts.codex2 = { ...c.accounts.codex!, instance: "codex-2" };
+    c.accounts.claude!.weeklyReserve = 0;
+    c.maxThreads = 1;
+  });
+  f.usage.set("codex-2", structuredClone(f.usage.get("codex-1")!));
+  const last = () => [...f.threads.values()].at(-1)!;
+  f.card(1, "accounts: claude");
+  await f.tick();
+  f.finish(f.titled("#1"), "card-result", DONE);
+  await f.tick();
+  assert.match(f.started.at(-1)!.instance, /codex/);
+  for (let i = 0; i < 2; i++) {
+    Object.assign(last(), { status: "failed", errorClass: "provider_error", error: "flagged" });
+    await f.pass(8);
+  }
+  assert.deepEqual(f.started.slice(2).map((s) => s.instance), ["claude-1"], "with one thread at most, too");
+  f.usage.get("claude-1")![1]!.usedPercent = 100;
+  Object.assign(last(), { status: "failed", errorClass: "usage_limit", limitResetAt: "2026-12-27T08:00:00Z" });
+  await f.pass(4);
+  assert.match(f.started.at(-1)!.instance, /codex/);
+});
+
 test("an account kept for reviews takes a new card only while no other has room", async () => {
   const f = fakes((c) => (c.accounts.codex!.reviewer = true));
   f.card(1);
