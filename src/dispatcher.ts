@@ -21,6 +21,8 @@ const MOVE_SETTLES = 90_000;
 const RETRY_AFTER = [5, 30, 60];
 /** The same for a limit that has reset: the wait is over, so the first attempt is at once. */
 const RESUME_AFTER = [0, 30, 60];
+/** A review whose turns fail this often in a row goes to another account: its provider is down, or refuses the content each time. */
+const CHANGE_FAILURES = 2;
 const TELL_FAILURES = 3;
 const MAX_FAILURES = 24;
 /** A thread that works this long after a failure has recovered from it. */
@@ -352,7 +354,8 @@ export class Dispatcher {
         return this.show(card, r, "Limited");
       }
       case "failed":
-        return this.afterFailure(card, r, thread!, RETRY_AFTER, "Working");
+        await this.afterFailure(card, r, thread!, RETRY_AFTER, "Working");
+        return this.reviewerFails(r, thread!);
       case "cut":
         return r.quiet < CUT_AFTER && !r.retryAt ? this.show(card, r, "Working") : this.afterFailure(card, r, thread!, RESUME_AFTER, "Working");
       case "stopped":
@@ -602,7 +605,7 @@ export class Dispatcher {
 
   /** Who may review: another provider than the author's, unless it has no room now. Waiting for its reset would hold the work for hours or days. */
   private reviewers(r: CardRecord): string[] {
-    const names = Object.keys(this.config.accounts).filter((n) => this.config.accounts[n]!.slots > 0);
+    const names = this.mayReview(r);
     const author = this.config.accounts[r.account]?.provider;
     const others = names.filter((n) => this.config.accounts[n]!.provider !== author);
     // One that reports no usage is waited for, and told about: it may only be for a moment.
@@ -619,7 +622,33 @@ export class Dispatcher {
     const wanted = this.reviewers(r);
     const now = this.pick(wanted, null, "review");
     if (now || wanted.some((n) => !this.snapshot.usage.has(this.config.accounts[n]!.instance))) return now;
-    return this.pick(Object.keys(this.config.accounts), null, "review");
+    return this.pick(this.mayReview(r), null, "review");
+  }
+
+  /** The accounts with slots here. After one failed at this review, those of another provider, or else the others, while their week lasts. */
+  private mayReview(r: CardRecord): string[] {
+    const names = Object.keys(this.config.accounts).filter((n) => this.config.accounts[n]!.slots > 0);
+    const failed = this.config.accounts[r.failedReviewer ?? ""];
+    if (!failed) return names;
+    const others = names.filter((n) => n !== r.failedReviewer);
+    return [others.filter((n) => this.config.accounts[n]!.provider !== failed.provider), others].find((all) => all.some((n) => !this.weekIsOver(n))) ?? names;
+  }
+
+  /** Once for each review: when the next one fails too, the cause is elsewhere. */
+  private async reviewerFails(r: CardRecord, thread: Thread): Promise<void> {
+    // A message on its way may have reached the thread, which then runs.
+    if (r.role !== "review" || r.parked || r.pending || !r.reviewThreadId || !r.retryAt || r.failures < CHANGE_FAILURES || r.failedReviewer || this.config.paused) return;
+    const name = r.reviewAccount!;
+    // Its slot is free for the next one.
+    const { slot } = r;
+    r.slot = null;
+    const next = this.reviewerNow({ ...r, failedReviewer: name });
+    r.slot = slot;
+    if (!next || next === name) return;
+    this.p.log(`#${r.number} changes its reviewer: ${name} failed ${r.failures} times in a row`);
+    await this.p.t3.settle(thread);
+    Object.assign(r, { failedReviewer: name, reviewThreadId: null, slot: null, pending: null, held: null, failures: 0, told: null, retryAt: null });
+    this.save();
   }
 
   /** A reviewer whose week is over would keep the card for days: another one reviews it from the start. */
@@ -1005,7 +1034,7 @@ export class Dispatcher {
   private reviewerIsThere = (r: CardRecord) => r.reviewThreadId !== null && this.snapshot.threads.has(r.reviewThreadId) && (this.config.accounts[r.reviewAccount ?? ""]?.slots ?? 0) > 0;
   private stamp = (after = 0) => new Date(this.now() + after).toISOString();
   private mayRetry = (r: CardRecord) => !r.retryAt || this.now() >= Date.parse(r.retryAt);
-  private recovered = (r: CardRecord) => void Object.assign(r, { failures: 0, badAnswers: 0, retryAt: null, told: null });
+  private recovered = (r: CardRecord) => void Object.assign(r, { failures: 0, badAnswers: 0, retryAt: null, told: null, failedReviewer: null });
 
   private running(r: CardRecord): boolean {
     const id = this.threadOf(r);
