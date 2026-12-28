@@ -970,6 +970,47 @@ test("a card taken back while GitHub refused to move it goes where the person pu
   }
 });
 
+test("a card that a person puts in Done has its issue closed", async () => {
+  for (const when of ["working", "limited", "to merge"]) {
+    const f = when === "to merge" ? await reviewed((f) => (f.remote.owner = null)) : fakes();
+    if (when !== "to merge") {
+      f.card(1);
+      await f.pass(3);
+    }
+    if (when === "limited") Object.assign(f.titled("#1"), { status: "failed", errorClass: "usage_limit", limitResetAt: "2026-12-27T08:00:00Z" });
+    await f.pass(3);
+    f.cards[0]!.column = "Done";
+    await f.pass(6);
+    assert.equal(f.cards[0]!.open, false, when);
+    assert.equal(f.column(1), "Done", when);
+    assert.ok(!f.dispatcher.active.some((r) => r.number === 1), when);
+  }
+});
+
+test("a card in Done whose issue GitHub does not close yet has its threads put away, and can be taken back", async () => {
+  const f = fakes();
+  f.card(1);
+  await f.pass(3);
+  Object.assign(f.titled("#1"), { status: "failed", errorClass: "usage_limit", limitResetAt: "2026-12-27T08:00:00Z" });
+  f.cards[0]!.column = "Done";
+  f.trouble.move = 9;
+  await f.pass(2);
+  assert.equal(f.cards[0]!.open, true);
+  assert.deepEqual(f.settled, ["#1 Card 1"]);
+  const g = fakes();
+  g.card(1);
+  await g.pass(3);
+  g.cards[0]!.column = "Done";
+  g.trouble.move = 9;
+  await g.pass(2);
+  g.cards[0]!.column = "Ready";
+  g.trouble.move = 0;
+  await g.pass(70);
+  assert.equal(g.column(1), "Working");
+  assert.equal(g.cards[0]!.open, true);
+  assert.ok(!g.dispatcher.active[0]!.close);
+});
+
 test("cards that wait for each other are told", async () => {
   const f = fakes();
   f.card(1, "depends: #2");

@@ -271,6 +271,11 @@ export class Dispatcher {
     r.absent = 0;
     const moved = this.movedByPerson(card, r);
     if (!card.open || moved === "Done") {
+      if (card.open && card.column === "Done" && !r.close) {
+        // Done means closed, whoever says so. Its threads are put away first: T3 would go on with one at a reset.
+        await this.settle(r);
+        r.close = true;
+      }
       if (card.column === "Done" && !r.close && !r.outbox.length) {
         await this.settle(r);
         return this.drop(r, "is done");
@@ -281,7 +286,7 @@ export class Dispatcher {
     }
     if (moved === "Ideas") {
       // Its thread is kept, so that Ready goes on with it instead of starting a second one.
-      Object.assign(r, { parked: true, slot: null, pending: null, landing: false, column: "Ideas", placed: "Ideas" });
+      Object.assign(r, { parked: true, slot: null, pending: null, landing: false, close: false, column: "Ideas", placed: "Ideas" });
       this.p.log(`#${r.number} was put aside`);
       return this.save();
     }
@@ -791,12 +796,12 @@ export class Dispatcher {
     const running = this.running(r);
     const house = await this.house(r);
     this.recovered(r);
-    Object.assign(r, { parked: false, quiet: 0, touches: spec.touches, placed: card.column });
+    Object.assign(r, { parked: false, close: false, quiet: 0, touches: spec.touches, placed: card.column });
     if (running) {
       r.slot = this.ownerOf(r);
       return this.show(card, r, "Working");
     }
-    if (r.role === "work") Object.assign(r, { rounds: 0, close: false });
+    if (r.role === "work") r.rounds = 0;
     if (r.role === "work" || this.reviewerIsThere(r)) await this.say(card, r, prompts.readyAgainPrompt(card, r, house, !r.merged || (await this.p.git.tip(r.repo, r.branch)) === r.passed));
     else r.reviewThreadId = null;
     return this.seat(r);
