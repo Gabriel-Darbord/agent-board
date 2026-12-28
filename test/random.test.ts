@@ -24,6 +24,10 @@ async function run(seed: number): Promise<void> {
     if (seed % 2 === 0) c.planner = { folder: "/ideas", brief: "Take the best idea." };
   });
   if (seed % 3 === 0) f.remote.owner = "o";
+  // The pull requests of somebody else's repository, whose maintainers write now and then.
+  const foreign = seed % 3 === 1;
+  if (foreign) Object.assign(f.remote, { owner: "them", open: { url: "u", head: "a", base: "main", closedAt: null, conflicts: false, asks: [] } });
+  if (foreign) f.config.sends = true;
   const history: string[] = [];
   /** The minute at which the week of an instance starts again. */
   const weeks = new Map<string, number>();
@@ -60,7 +64,7 @@ async function run(seed: number): Promise<void> {
     const card = /^#(\d+)/.exec(title)?.[1];
     if (card && chance(0.8)) f.tips.set(`card-${card}`, summary);
     if (title.startsWith("Review") && f.remote.owner) f.remote.same = chance(0.5);
-    return title.startsWith("Review") ? ["card-review", { ...(good || chance(0.5) ? PASS : CHANGES), summary }] : ["card-result", { ...DONE, status: good || chance(0.8) ? "done" : chance(0.5) ? "more" : "blocked", summary }];
+    return title.startsWith("Review") ? ["card-review", { ...(good || chance(0.5) ? PASS : CHANGES), summary }] : ["card-result", { ...DONE, pullRequest: foreign && (good || chance(0.8)) ? "u" : null, status: good || chance(0.8) ? "done" : chance(0.5) ? "more" : "blocked", summary }];
   };
 
   let github = 0;
@@ -105,6 +109,8 @@ async function run(seed: number): Promise<void> {
       if (down) note(`T3 fails ${down} it acts`);
     }
     if (chance(0.05)) Object.assign(f.remote, { at: one(["ready", "ready", "behind"]), checks: one(["passed", "passed", "running", "none", { failed: ["test"] }]), pull: one([7, 7, 7, null]), refusal: one([null, null, "not mergeable"]), silent: chance(0.5) });
+    if (foreign && chance(0.01)) f.remote.open!.asks.push({ url: `u#${minute}`, at: new Date(f.clock.now).toISOString() });
+    if (foreign && chance(0.01)) Object.assign(f.remote.open!, { conflicts: chance(0.5), head: `head ${minute}` });
     if (chance(0.01)) {
       f.restart();
       note("the dispatcher restarts");
@@ -145,7 +151,7 @@ async function run(seed: number): Promise<void> {
     await look();
   }
   for (const card of f.cards) {
-    if (card.column !== (f.remote.owner ? "Done" : "To merge") && card.column !== "Needs you") fail(`#${card.number} is left in ${card.column}: ${f.dispatcher.waiting.get(card.number)}`);
+    if (card.column !== (f.remote.owner && !foreign ? "Done" : "To merge") && card.column !== "Needs you") fail(`#${card.number} is left in ${card.column}: ${f.dispatcher.waiting.get(card.number)}`);
     if (card.column === "Needs you" && !f.comments.some((c) => c.card === card.number)) fail(`#${card.number} needs somebody who was not told`);
   }
   const reports = f.comments.filter((c) => /Answer \d+/.test(c.text)).map((c) => c.text);

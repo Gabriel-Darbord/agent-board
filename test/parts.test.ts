@@ -9,7 +9,7 @@ import { exec } from "../src/exec.ts";
 import { lock, readConfig } from "../src/files.ts";
 import { GUARD, plist, prepareCopy, sameFolder } from "../src/launchd.ts";
 import { crowded, overload } from "../src/machine.ts";
-import { checksOf, isDependabot, realGit, slugOf, pullsOf, trailers, trailersOf } from "../src/git.ts";
+import { checksOf, isDependabot, ourPullOf, type PullNode, realGit, slugOf, pullsOf, trailers, trailersOf } from "../src/git.ts";
 import { askedRun, asOf, readThread, readUsage, replyIn } from "../src/t3.ts";
 import { launched, runScript } from "../src/windows.ts";
 import { at, fakes } from "./fakes.ts";
@@ -383,4 +383,30 @@ test("a compaction that T3 starts by itself, and what it resumes of it, is no ru
   const thread = readThread({ id: "x", status: "failed", latestRunId: run(3), lastError: "limit", lastErrorClass: "usage_limit", usageLimitResetAt: "2026-12-22T16:23:38.000Z" });
   assert.equal(asOf(thread, 3), thread);
   assert.deepEqual(asOf(thread, 2), { ...thread, latestRunId: run(2), status: "completed", errorClass: null, error: null, limitResetAt: null });
+});
+
+test("only what those who may write to the repository say on our own pull request is heard", () => {
+  const said = (url: string, more = {}) => ({ url, authorAssociation: "MEMBER", viewerDidAuthor: false, author: { __typename: "User", login: url }, ...more });
+  const review = (url: string, state: string, more = {}) => ({ ...said(url, more), state, body: "", submittedAt: "2026-12-02T00:00:00Z", authorCanPushToRepository: true, comments: { totalCount: 0 }, ...more });
+  const comment = (url: string, more = {}) => ({ ...said(url, more), createdAt: "2026-12-03T00:00:00Z" });
+  const pull = (url: string, more: Partial<PullNode> = {}): PullNode => ({ url, viewerDidAuthor: true, closedAt: null, mergeable: "UNKNOWN", headRefOid: "a", baseRefName: "main", comments: { nodes: [] }, reviews: { nodes: [] }, ...more });
+  const of = (...pulls: PullNode[]) => ourPullOf(pulls, ["merges"]);
+  const theirs = pull("theirs", { viewerDidAuthor: false });
+  assert.equal(of(), null);
+  assert.equal(of(theirs), null, "another fork has a branch of that name");
+  assert.equal(of(pull("ours"), theirs)!.url, "ours");
+  const closed = pull("closed", { closedAt: "2026-12-01T00:00:00Z" });
+  assert.equal(of(pull("open"), closed)!.url, "open");
+  assert.equal(of(closed)!.closedAt, "2026-12-01T00:00:00Z");
+  assert.equal(of(pull("ours"))!.conflicts, false, "GitHub does not know yet");
+  assert.equal(of(pull("ours", { mergeable: "CONFLICTING" }))!.conflicts, true);
+  const hidden = { authorAssociation: "CONTRIBUTOR" };
+  const comments = { nodes: [comment("member"), comment("owner", { authorAssociation: "OWNER" }), comment("contributor", hidden), comment("merges", hidden), comment("reviews", hidden), comment("bot", { author: { __typename: "Bot", login: "b" } }), comment("me", { viewerDidAuthor: true }), comment("deleted", { author: null })] };
+  const reviews = {
+    nodes: [
+      review("changes", "CHANGES_REQUESTED"), review("approval", "APPROVED"), review("remarks", "APPROVED", { comments: { totalCount: 2 } }), review("reviews", "APPROVED", { ...hidden, body: "And this?" }),
+      review("stranger", "COMMENTED", { ...hidden, body: "Hm", authorCanPushToRepository: false }), review("dismissed", "DISMISSED", { body: "No" }),
+    ],
+  };
+  assert.deepEqual(of(pull("ours", { comments, reviews }))!.asks.map((a) => a.url), ["changes", "remarks", "reviews", "member", "owner", "merges", "reviews"], "oldest first");
 });
