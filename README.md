@@ -33,7 +33,7 @@ The dispatcher looks at the board and at T3 Code once a minute.
 | Limited | Waits for a usage limit to reset, then goes on alone | The dispatcher |
 | Needs you | Its last comment, or its T3 thread, says what for | The dispatcher |
 | To merge | Reviewed, in a repository of somebody else. Once it is merged there, the card goes to Done | The dispatcher |
-| Done | On the default branch, or not wanted any more | The dispatcher; or you, by closing the issue |
+| Done | On the default branch, or not wanted any more | The dispatcher; or you, by moving the card or closing the issue |
 
 ## Start
 
