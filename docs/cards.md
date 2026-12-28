@@ -65,11 +65,12 @@ Done, and two cards whose `touches` overlap never run together on one computer.
    with `"sends": true`, the author opens the pull request once its work is
    reviewed, and the card waits in *To merge*. Every 15 minutes, the dispatcher
    looks at the pull request. When somebody who may write to that repository
-   comments or asks for changes, or when it conflicts, the card says so and goes
-   back to Ready: its author does what is asked, and that is reviewed before it is
-   pushed. The agents answer nobody there. A question, or a doubt whether the change
-   is wanted, brings the card to *Needs you*: answer it yourself. What anybody else
-   writes is not read: for that, comment on the card and move it to Ready.
+   comments or asks for changes, or when it conflicts, the card says so and its
+   author goes on: it does what is asked, and that is reviewed before it is pushed.
+   The agents answer nobody there. A question, or a doubt whether the change is
+   wanted, brings the card to *Needs you*: answer there, then move the card back to
+   *To merge*. When anybody else asks for something worth doing, comment on the card
+   and move it to Ready. A pull request closed without a merge for a day ends its card.
 6. Anywhere else, and in a clone whose `origin` is a fork, the card waits in
    *To merge*, with a draft pull request or a local branch. Once you merged it,
    the dispatcher closes the issue. Close it yourself for a squash outside GitHub,

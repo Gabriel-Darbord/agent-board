@@ -26,7 +26,7 @@ async function run(seed: number): Promise<void> {
   if (seed % 3 === 0) f.remote.owner = "o";
   // The pull requests of somebody else's repository, whose maintainers write now and then.
   const foreign = seed % 3 === 1;
-  if (foreign) Object.assign(f.remote, { owner: "them", open: { url: "u", head: "a", base: "main", conflicts: false, asks: [] } });
+  if (foreign) Object.assign(f.remote, { owner: "them", open: { url: "u", head: "a", base: "main", closedAt: null, conflicts: false, asks: [] } });
   if (foreign) f.config.sends = true;
   const history: string[] = [];
   /** The minute at which the week of an instance starts again. */

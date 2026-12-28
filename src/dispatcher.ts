@@ -58,6 +58,7 @@ const PLAN_ENOUGH = 3;
 const WAKE_EVERY = 60 * MINUTE;
 /** Between two looks at an open pull request that waits for its maintainers. */
 const HEAR_EVERY = 15 * MINUTE;
+const CLOSED_AFTER = 24 * 60 * MINUTE;
 const UPDATE_EVERY = 24 * 60 * MINUTE;
 const MAX_ERRORS = 30;
 
@@ -297,7 +298,9 @@ export class Dispatcher {
     if (r.parked) {
       if (moved && !isGo(moved)) Object.assign(r, { column: moved, placed: moved });
       const answered = r.column === "Needs you" && ordinal(this.snapshot.threads.get(this.threadOf(r) ?? "")?.latestRunId ?? null) > ordinal(r.runId);
-      if (!answered) return r.column === "To merge" && card.column === "To merge" ? this.mergedByPerson(card, r) : this.save();
+      // Its maintainers can merge it while a question waits for a person.
+      const waits = r.column === "To merge" || (r.column === "Needs you" && r.role === "work" && !!r.pull);
+      if (!answered) return waits && card.column === r.column ? this.mergedByPerson(card, r) : this.save();
       // A person went on with it in T3 instead of moving the card.
       this.recovered(r);
       Object.assign(r, { parked: false, slot: this.ownerOf(r), quiet: 0, held: r.runId ?? "" });
@@ -452,18 +455,17 @@ export class Dispatcher {
       if (tip !== r.passed) r.badAnswers = 0;
       if (!house.lands) {
         // Its author was asked for more, and only brought the default branch in: that is not sent yet.
-        const unsent = house.sends && !r.asked && tip !== r.passed;
+        const unsent = house.sends && (!r.asked || r.answering) && tip !== r.passed;
         r.passed = tip;
         if (unsent) {
           this.recovered(r);
-          r.asked = prompts.toSend(r);
-          return this.say(card, r, prompts.askedPrompt(r.asked));
+          return this.send(card, r);
         }
-        const pull = pullOf(result);
+        const pull = pullOf(result) ?? r.pull;
         if (!pull) return this.correct(card, r, "Your last message names no pull request.", `\n\n${prompts.toSend(r)}`);
         this.recovered(r);
-        const how = !r.heard ? "opened" : r.asked ? "updated" : "left as it was";
-        r.asked = null;
+        const how = !r.pull ? "opened" : r.asked && !r.answering ? "updated" : "left as it was";
+        Object.assign(r, { pull, asked: null, answering: false });
         // No review follows, so the card has what a reviewer would have read.
         return this.park(card, r, "To merge", `**Pull request ${how}**: ${pull}${lines("Notes", result.notes)}${lines("Friction", result.friction)}${lines("Next", result.next)}`);
       }
@@ -475,15 +477,15 @@ export class Dispatcher {
     if (since && "base" in since && since.stale) return this.correct(card, r, prompts.stalePrompt(r));
     if (since && "base" in since) Object.assign(r, { baseCommit: since.base, merged: null });
     // It may have brought the default branch in, which is not its own work.
-    if (house.sends) r.baseCommit = (await this.p.git.start(r.repo, thread.worktree!, r.base)) ?? r.baseCommit;
+    if (house.sends) r.baseCommit = (await this.p.git.start(r.repo, thread.worktree!, r.base).catch(() => null)) ?? r.baseCommit;
     this.tell(r, `**Work done by ${r.account}${pullOf(result) ? "" : `, on \`${r.branch}\``}.** ${brief(result)}`);
     this.recovered(r);
     // Work nobody reviewed waits for a person.
     if (this.config.reviewRounds <= 0) return this.park(card, r, "To merge", null);
     const answer = [...(r.reports ?? []), summary].join("\n\n");
     // Sent, and changed again on the way: that counts as a round, or it could go on for ever.
-    if (r.passed && r.asked && !house.lands) r.rounds++;
-    Object.assign(r, { role: "review", slot: null, reports: [], reviewed: tip, passed: null, asked: null, answered: r.findings ? `${r.findings}\n\nThe author answered:\n\n${answer}` : answer });
+    if (r.passed && r.asked && !r.answering && !house.lands) r.rounds++;
+    Object.assign(r, { role: "review", slot: null, reports: [], reviewed: tip, passed: null, asked: null, answering: false, answered: r.findings ? `${r.findings}\n\nThe author answered:\n\n${answer}` : answer });
     if (this.reviewerIsThere(r)) return this.say(card, r, prompts.reviewAgainPrompt(card, r, answer, house, since !== null), true);
     r.reviewThreadId = null;
     this.save();
@@ -509,20 +511,34 @@ export class Dispatcher {
 
   /** Sends the author back to its open pull request when a maintainer wrote there, or when it conflicts. */
   private async hear(card: Card, r: CardRecord): Promise<void> {
-    if (r.role !== "work" || this.now() < (this.listened.get(r.number) ?? -Infinity) + HEAR_EVERY || !(await this.sends(r))) return;
+    if (r.role !== "work" || r.column !== "To merge" || this.now() < (this.listened.get(r.number) ?? -Infinity) + HEAR_EVERY || !(await this.sends(r))) return;
     this.listened.set(r.number, this.now());
-    const pull = await this.p.git.open(r.repo, r.branch);
+    const pull = await this.p.git.pull(r.repo, r.branch);
     if (!pull) return;
-    // What was there when its author was last written to, it could read.
+    r.pull = pull.url;
+    if (pull.closedAt) {
+      // Many close one and open it again to restart its checks.
+      if (this.now() - Date.parse(pull.closedAt) < CLOSED_AFTER) return this.save();
+      r.close = true;
+      return this.park(card, r, "Done", `**Closed there without a merge**: ${pull.url}`);
+    }
+    // Saved by a version that did not hear them: its author could read what was there when it was last written to.
     r.heard ??= r.sentAt;
     const asks = pull.asks.filter((a) => Date.parse(a.at) > Date.parse(r.heard!));
-    if (!asks.length && !(pull.conflicts && r.conflicted !== pull.head)) return this.save();
-    const what = [...(asks.length ? [`Its maintainers wrote on ${pull.url}:\n${asks.map((a) => `- ${a.url}`).join("\n")}`] : []), ...(pull.conflicts ? [`${asks.length ? "It" : pull.url} conflicts with \`${pull.base}\`.`] : [])].join("\n\n");
+    const conflict = `${asks.length ? "It" : pull.url} conflicts with \`${pull.base}\`.`;
+    if (!asks.length && (!pull.conflicts || r.conflicted === pull.head)) {
+      const key = `conflict ${pull.head}`;
+      if (!pull.conflicts || r.told === key) return this.save();
+      r.told = key;
+      return this.park(card, r, "Needs you", `${conflict} Its author was asked to repair that, and its last commit is still the same.`);
+    }
+    const what = [...(asks.length ? [`Its maintainers wrote on ${pull.url}:\n${asks.map((a) => `- ${a.url}`).join("\n")}`] : []), ...(pull.conflicts ? [conflict] : [])].join("\n\n");
+    this.recovered(r);
+    Object.assign(r, { parked: false, slot: null, quiet: 0, rounds: 0, asked: prompts.toAnswer(what), answering: true });
     if (asks.length) r.heard = asks.at(-1)!.at;
     if (pull.conflicts) r.conflicted = pull.head;
-    // Started afresh, the card would open a second pull request.
-    if (!this.snapshot.threads.has(r.threadId ?? "")) return this.park(card, r, "Needs you", `${what}\n\n${lost(r)}`);
-    this.park(card, r, "Ready", what);
+    this.tell(r, what);
+    return this.say(card, r, prompts.askedPrompt(r.asked!));
   }
 
   /** A card already started that has no slot: its turn is to be written to, or its reviewer to be found. */
@@ -556,8 +572,7 @@ export class Dispatcher {
       this.recovered(r);
       if (!lands) {
         r.passed = reviewed;
-        r.asked = prompts.toSend(r);
-        return this.say(card, r, prompts.askedPrompt(r.asked));
+        return this.send(card, r);
       }
       Object.assign(r, { passed: reviewed, landing: true, quiet: 0, runId: this.snapshot.threads.get(r.threadId ?? "")?.latestRunId ?? null });
       return this.show(card, r, "Working");
@@ -569,6 +584,13 @@ export class Dispatcher {
     this.recovered(r);
     r.rounds++;
     return this.say(card, r, prompts.askedPrompt(r.asked));
+  }
+
+  /** What maintainers write from now on, its author may not read by itself. */
+  private send(card: Card, r: CardRecord): Promise<void> {
+    r.heard ??= this.stamp();
+    Object.assign(r, { asked: prompts.toSend(r), answering: false });
+    return this.say(card, r, prompts.askedPrompt(r.asked!));
   }
 
   /** Reviewed work goes to the default branch by itself in the repositories of the board's owner, and in those that `lands` names. */
@@ -756,7 +778,7 @@ export class Dispatcher {
     const busy = [...this.records.filter((r) => !r.parked), ...others.flatMap((c) => readSpec(c) ?? [])];
     for (const card of this.cards.values()) {
       const record = this.recordOf(card.number);
-      const wanted = record ? record.parked && (isGo(this.movedByPerson(card, record)) || (record.column === "Ready" && card.column === "Ready")) : card.column === "Ready";
+      const wanted = record ? record.parked && isGo(this.movedByPerson(card, record)) : card.column === "Ready";
       if (!wanted) continue;
       if (this.isElsewhere(card)) {
         // Both dispatchers can look in the same minute: of two cards on the same files, the higher one starts.
@@ -833,7 +855,11 @@ export class Dispatcher {
       r.slot = this.ownerOf(r);
       return this.show(card, r, "Working");
     }
-    if (r.role === "work") r.rounds = 0;
+    if (r.role === "work") {
+      r.rounds = 0;
+      // Its author is told to read all that is there.
+      if (house.sends && r.pull) r.heard = this.stamp();
+    }
     if (r.role === "work" || this.reviewerIsThere(r)) await this.say(card, r, prompts.readyAgainPrompt(card, r, house, !r.merged || (await this.p.git.tip(r.repo, r.branch)) === r.passed));
     else r.reviewThreadId = null;
     return this.seat(r);

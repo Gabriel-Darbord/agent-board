@@ -9,7 +9,7 @@ import { exec } from "../src/exec.ts";
 import { lock, readConfig } from "../src/files.ts";
 import { GUARD, plist, prepareCopy, sameFolder } from "../src/launchd.ts";
 import { crowded, overload } from "../src/machine.ts";
-import { checksOf, isDependabot, openOf, type PullNode, realGit, slugOf, pullsOf, trailers, trailersOf } from "../src/git.ts";
+import { checksOf, isDependabot, ourPullOf, type PullNode, realGit, slugOf, pullsOf, trailers, trailersOf } from "../src/git.ts";
 import { askedRun, asOf, readThread, readUsage, replyIn } from "../src/t3.ts";
 import { launched, runScript } from "../src/windows.ts";
 import { at, fakes } from "./fakes.ts";
@@ -386,16 +386,27 @@ test("a compaction that T3 starts by itself, and what it resumes of it, is no ru
 });
 
 test("only what those who may write to the repository say on our own pull request is heard", () => {
-  const said = (url: string, authorAssociation = "MEMBER", more = {}) => ({ url, authorAssociation, viewerDidAuthor: false, author: { __typename: "User" }, ...more });
-  const review = (url: string, state: string, totalCount = 0, more = {}) => ({ ...said(url, "MEMBER", more), state, submittedAt: "2026-12-02T00:00:00Z", comments: { totalCount } });
-  const comment = (url: string, association?: string, more = {}) => ({ ...said(url, association, more), createdAt: "2026-12-03T00:00:00Z" });
-  const pull = (url: string, more: Partial<PullNode> = {}): PullNode => ({ url, viewerDidAuthor: true, mergeable: "UNKNOWN", headRefOid: "a", baseRefName: "main", comments: { nodes: [] }, reviews: { nodes: [] }, ...more });
-  assert.equal(openOf([]), null);
-  assert.equal(openOf([pull("theirs", { viewerDidAuthor: false })]), null, "another fork has a branch of that name");
-  assert.equal(openOf([pull("ours"), pull("theirs", { viewerDidAuthor: false })])!.url, "ours");
-  assert.equal(openOf([pull("ours")])!.conflicts, false, "GitHub does not know yet");
-  assert.equal(openOf([pull("ours", { mergeable: "CONFLICTING" })])!.conflicts, true);
-  const comments = { nodes: [comment("member"), comment("owner", "OWNER"), comment("contributor", "CONTRIBUTOR"), comment("stranger", "NONE"), comment("bot", "MEMBER", { author: { __typename: "Bot" } }), comment("me", "OWNER", { viewerDidAuthor: true }), comment("deleted", "MEMBER", { author: null })] };
-  const reviews = { nodes: [review("changes", "CHANGES_REQUESTED"), review("remarks", "COMMENTED"), review("approval", "APPROVED"), review("approval with remarks", "APPROVED", 2), review("dismissed", "DISMISSED")] };
-  assert.deepEqual(openOf([pull("ours", { comments, reviews })])!.asks.map((a) => a.url), ["changes", "remarks", "approval with remarks", "member", "owner"], "oldest first");
+  const said = (url: string, more = {}) => ({ url, authorAssociation: "MEMBER", viewerDidAuthor: false, author: { __typename: "User", login: url }, ...more });
+  const review = (url: string, state: string, more = {}) => ({ ...said(url, more), state, body: "", submittedAt: "2026-12-02T00:00:00Z", authorCanPushToRepository: true, comments: { totalCount: 0 }, ...more });
+  const comment = (url: string, more = {}) => ({ ...said(url, more), createdAt: "2026-12-03T00:00:00Z" });
+  const pull = (url: string, more: Partial<PullNode> = {}): PullNode => ({ url, viewerDidAuthor: true, closedAt: null, mergeable: "UNKNOWN", headRefOid: "a", baseRefName: "main", comments: { nodes: [] }, reviews: { nodes: [] }, ...more });
+  const of = (...pulls: PullNode[]) => ourPullOf(pulls, ["merges"]);
+  const theirs = pull("theirs", { viewerDidAuthor: false });
+  assert.equal(of(), null);
+  assert.equal(of(theirs), null, "another fork has a branch of that name");
+  assert.equal(of(pull("ours"), theirs)!.url, "ours");
+  const closed = pull("closed", { closedAt: "2026-12-01T00:00:00Z" });
+  assert.equal(of(pull("open"), closed)!.url, "open");
+  assert.equal(of(closed)!.closedAt, "2026-12-01T00:00:00Z");
+  assert.equal(of(pull("ours"))!.conflicts, false, "GitHub does not know yet");
+  assert.equal(of(pull("ours", { mergeable: "CONFLICTING" }))!.conflicts, true);
+  const hidden = { authorAssociation: "CONTRIBUTOR" };
+  const comments = { nodes: [comment("member"), comment("owner", { authorAssociation: "OWNER" }), comment("contributor", hidden), comment("merges", hidden), comment("reviews", hidden), comment("bot", { author: { __typename: "Bot", login: "b" } }), comment("me", { viewerDidAuthor: true }), comment("deleted", { author: null })] };
+  const reviews = {
+    nodes: [
+      review("changes", "CHANGES_REQUESTED"), review("approval", "APPROVED"), review("remarks", "APPROVED", { comments: { totalCount: 2 } }), review("reviews", "APPROVED", { ...hidden, body: "And this?" }),
+      review("stranger", "COMMENTED", { ...hidden, body: "Hm", authorCanPushToRepository: false }), review("dismissed", "DISMISSED", { body: "No" }),
+    ],
+  };
+  assert.deepEqual(of(pull("ours", { comments, reviews }))!.asks.map((a) => a.url), ["changes", "remarks", "reviews", "member", "owner", "merges", "reviews"], "oldest first");
 });

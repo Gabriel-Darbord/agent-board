@@ -1309,7 +1309,7 @@ async function sent() {
   });
   await answer(f, "#1", "card-result", opened);
   assert.equal(f.column(1), "To merge");
-  f.remote.open = { url: PULL, head: TIP, base: "main", conflicts: false, asks: [] };
+  f.remote.open = { url: PULL, head: TIP, base: "main", closedAt: null, conflicts: false, asks: [] };
   return f;
 }
 const ask = (f: ReturnType<typeof fakes>, url: string) => f.remote.open!.asks.push({ url, at: new Date(f.clock.now).toISOString() });
@@ -1322,7 +1322,7 @@ test("what a maintainer writes brings the card back to its author, once, and the
   await f.pass(20);
   assert.equal(f.column(1), "Working");
   assert.equal(f.comments.at(-1)!.text, `Its maintainers wrote on ${PULL}:\n- ${PULL}#review-1`);
-  assert.match(f.sent.at(-1)!.message, /put back to Ready[^]*Push nothing[^]*When maintainers wrote on it/);
+  assert.match(f.sent.at(-1)!.message, /your turn again[^]*#review-1[^]*force a push[^]*Push nothing/);
   assert.equal(f.started.length, 2, "the same thread goes on");
   f.tips.set("card-1", "what they asked for");
   await answer(f, "#1", "card-result", opened);
@@ -1359,19 +1359,12 @@ test("maintainers can ask as often as they want", async () => {
   }
 });
 
-test("a conflict goes to the author once for each commit, and its merge is pushed without a review when the work is the same", async () => {
+test("a conflict goes to the author, and its merge is pushed without a review when the work is the same", async () => {
   const f = await sent();
   f.remote.open!.conflicts = true;
   await f.pass(20);
   assert.equal(f.column(1), "Working");
   assert.equal(f.comments.at(-1)!.text, `${PULL} conflicts with \`main\`.`);
-  // It could not.
-  await answer(f, "#1", "card-result", opened);
-  await f.pass(60);
-  assert.equal(f.column(1), "To merge");
-  f.remote.open!.head = "pushed by a maintainer";
-  await f.pass(20);
-  assert.equal(f.column(1), "Working");
   f.tips.set("card-1", "merged");
   f.remote.same = true;
   const { length } = f.started;
@@ -1382,33 +1375,102 @@ test("a conflict goes to the author once for each commit, and its merge is pushe
   assert.equal(f.started.length, length);
 });
 
-test("a card that a maintainer sent back waits for room like any other, and a person can take it", async () => {
+test("a conflict that its author did not repair goes to a person, once", async () => {
   const f = await sent();
-  f.config.paused = true;
-  ask(f, `${PULL}#1`);
-  await f.pass(30);
-  assert.equal(f.column(1), "Ready");
-  f.restart();
-  await f.pass(30);
-  assert.equal(f.comments.filter((c) => /maintainers wrote/.test(c.text)).length, 1);
-  f.cards[0]!.column = "To merge";
-  await f.pass(3);
-  f.config.paused = false;
-  await f.pass(30);
-  assert.equal(f.column(1), "To merge", "a person answered them");
-  ask(f, `${PULL}#2`);
+  f.remote.open!.conflicts = true;
   await f.pass(20);
-  assert.equal(f.column(1), "Working");
+  await answer(f, "#1", "card-result", opened);
+  await f.pass(20);
+  assert.equal(f.column(1), "Needs you");
+  assert.match(f.comments.at(-1)!.text, /conflicts with `main`\. Its author was asked/);
+  f.cards[0]!.column = "To merge";
+  const { length } = f.comments;
+  await f.pass(60);
+  assert.equal(f.column(1), "To merge");
+  assert.equal(f.comments.length, length);
+  f.remote.merged.push(TIP);
+  await f.pass(2);
+  assert.equal(f.column(1), "Done");
 });
 
-test("without its thread, what a maintainer asks goes to a person instead of a second pull request", async () => {
+test("what a maintainer asks waits for a slot of its author, and a detour of the card does not lose it", async () => {
   const f = await sent();
-  f.threads.delete(f.titled("#1").id);
+  f.config.maxThreads = 0;
   ask(f, `${PULL}#1`);
   await f.pass(30);
+  const { length } = f.sent;
+  f.restart();
+  f.cards[0]!.column = "Ideas";
+  await f.pass(30);
+  assert.equal(f.sent.length, length);
+  assert.equal(f.comments.filter((c) => /maintainers wrote/.test(c.text)).length, 1);
+  f.config.maxThreads = 4;
+  f.cards[0]!.column = "Ready";
+  await f.pass(3);
+  assert.match(f.sent.at(-1)!.message, /was put back to Ready[^]*pull\/1#1/);
+  f.tips.set("card-1", "fixed");
+  await answer(f, "#1", "card-result", opened);
+  await answer(f, "Review", "card-review", PASS);
+  await answer(f, "#1", "card-result", opened);
+  const after = f.sent.length;
+  await f.pass(60);
+  assert.equal(f.sent.length, after, "and it is not asked twice");
+});
+
+test("what a maintainer writes while the pull request is being opened is heard later", async () => {
+  const f = await reviewed((f) => {
+    f.remote.owner = "pharo-project";
+    f.config.sends = true;
+  });
+  f.remote.open = { url: PULL, head: TIP, base: "main", closedAt: null, conflicts: false, asks: [] };
+  await f.pass(5);
+  ask(f, `${PULL}#1`);
+  await f.pass(5);
+  await answer(f, "#1", "card-result", { status: "?" });
+  assert.match(f.sent.at(-1)!.message, /no readable/);
+  await answer(f, "#1", "card-result", opened);
+  await f.pass(20);
+  assert.match(f.sent.at(-1)!.message, /pull\/1#1/);
+});
+
+test("without its thread or its slots, what a maintainer asks goes to a person instead of a second pull request", async () => {
+  for (const gone of [true, false]) {
+    const f = await sent();
+    if (gone) f.threads.delete(f.titled("#1").id);
+    else for (const a of Object.values(f.config.accounts)) a.slots = 0;
+    ask(f, `${PULL}#1`);
+    await f.pass(30);
+    assert.equal(f.column(1), "Needs you");
+    assert.ok(f.comments.some((c) => /maintainers wrote/.test(c.text)));
+    assert.match(f.comments.at(-1)!.text, gone ? /was deleted or archived/ : /no slot/);
+    assert.equal(f.started.length, 2);
+  }
+});
+
+test("a pull request closed without a merge ends its card after a day, unless it is opened again", async () => {
+  const f = await sent();
+  f.remote.open!.closedAt = new Date(f.clock.now).toISOString();
+  await f.pass(600);
+  assert.equal(f.column(1), "To merge");
+  f.remote.open!.closedAt = null;
+  await f.pass(1000);
+  assert.equal(f.column(1), "To merge");
+  f.remote.open!.closedAt = new Date(f.clock.now).toISOString();
+  await f.pass(1470);
+  assert.equal(f.column(1), "Done");
+  assert.ok(!f.cards[0]!.open);
+  assert.match(f.comments.at(-1)!.text, /Closed there without a merge/);
+});
+
+test("a question of a maintainer waits for a person, and a merge ends the card meanwhile", async () => {
+  const f = await sent();
+  ask(f, `${PULL}#1`);
+  await f.pass(20);
+  await answer(f, "#1", "card-result", { ...DONE, status: "blocked", summary: "Is it wanted?" });
   assert.equal(f.column(1), "Needs you");
-  assert.match(f.comments.at(-1)!.text, /maintainers wrote[^]*was deleted or archived/);
-  assert.equal(f.started.length, 2);
+  f.remote.merged.push(TIP);
+  await f.pass(2);
+  assert.equal(f.column(1), "Done");
 });
 
 test("what a review asked for reaches its author after a detour through Ideas or Needs you", async () => {

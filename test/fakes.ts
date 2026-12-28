@@ -1,7 +1,7 @@
 import path from "node:path";
 import type { Board } from "../src/board.ts";
 import { Dispatcher } from "../src/dispatcher.ts";
-import type { Checks, Git, OpenPull } from "../src/git.ts";
+import type { Checks, Git, OurPull } from "../src/git.ts";
 import { asOf, askedRun, ordinal, type T3 } from "../src/t3.ts";
 import type { Card, CardRecord, Column, Config, Plan, Snapshot, Thread, UsageWindow } from "../src/types.ts";
 
@@ -47,8 +47,8 @@ export function fakes(change: (c: Config) => void = () => {}) {
     merged: [] as string[], unprotected: null as string | null,
     /** Why the computer takes no more work. */
     machine: null as string | null,
-    /** Our open pull request in the repository of somebody else. */
-    open: null as OpenPull | null,
+    /** Our pull request in the repository of somebody else. */
+    open: null as OurPull | null,
     /** Commits of the default branch. */
     main: [] as string[],
   };
@@ -154,7 +154,7 @@ export function fakes(change: (c: Config) => void = () => {}) {
     },
     way: async (_repo, _branch, commit) => (remote.merged.includes(commit) ? { at: "landed", merged: `merge of ${commit}` } : { at: remote.at, checks: remote.checks, pull: remote.pull }),
     landed: async (_repo, _branch, commit) => (remote.merged.includes(commit) ? `merge of ${commit}` : null),
-    open: async () => structuredClone(remote.open),
+    pull: async () => structuredClone(remote.open),
     checks: async (_repo, commit) => {
       if (!commit.startsWith("merge of ") && !remote.main.includes(commit)) throw new Error(`${commit} is not on the default branch`);
       return remote.checks;
