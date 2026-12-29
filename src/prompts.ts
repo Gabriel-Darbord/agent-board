@@ -95,6 +95,7 @@ export const toSend = (r: CardRecord) => `Your work passed its review. Now bring
 - Follow the repository's CONTRIBUTING and its pull request template. The maintainers read many: say the problem, how to reproduce it and the fix in short sentences, and leave out what the diff shows. No count or measure that does not help them decide.
 - Push that branch alone to the fork, and open one pull request with all of it, ready for review, not as a draft.
 - Wait for its checks, two hours at most. Fix what your change broke. Name a failure that is not yours under "notes", which go on the card this time.
+- Then, when it was open already and nothing is left for you to fix, resolve each review conversation there whose whole request the pushed commits do, with \`resolveReviewThread\` of \`gh api graphql\`. Leave open those you did in another way than asked, or not at all, and those with a question that still waits for its answer. Once none is left open of those who asked for changes, request a new review from them. GitHub refuses that where this account may not write: leave it then, it is no failure.
 - End with "done" once it is open and nothing is left for you to fix. Checks of theirs that are broken or never start, and a merge that only a maintainer can do, are not "blocked".
 - Answer nobody there: a person does. When a question of a maintainer still waits for its answer after all that, end with "blocked", the question, and the answer you propose.`;
 
