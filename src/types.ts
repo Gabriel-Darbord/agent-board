@@ -89,6 +89,8 @@ export interface CardSpec {
   model: string | null;
   depends: number[];
   touches: string[];
+  /** Pull requests of other people in `repo`: the card is to review them, and changes no code. */
+  review: number[];
   /** The computer that takes it, or null for the one without a name. */
   machine: string | null;
 }
@@ -176,6 +178,8 @@ export interface CardRecord {
   close?: boolean;
   repo: string;
   touches: string[];
+  /** The pull requests of other people that it reviews. */
+  reviews?: number[];
   /** The one its card named when it started. */
   machine?: string | null;
   threadId: string | null;

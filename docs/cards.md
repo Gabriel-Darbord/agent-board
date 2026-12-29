@@ -41,6 +41,23 @@ of its own in T3 Code. `base` is the branch to start from, `model` replaces
 the account's own and needs `accounts`, `depends` waits for those cards to be
 Done, and two cards whose `touches` overlap never run together on one computer.
 
+## Review what others opened
+
+`review: 12, 15` in the block makes a card for reviews. `repo` is a clone of the
+repository where these pull requests are open, whoever owns it. The card changes
+no code there:
+
+1. An agent checks each pull request and writes its review in a file, on a branch
+   that stays on this computer.
+2. Another agent tries to refute each finding.
+3. The author posts what is left, one review for each pull request, under the name
+   of your GitHub account. It is a comment, never an approval or a request for
+   changes, and its last line says that an AI agent did it. Then the card is Done.
+
+The agents run code of strangers with your rights. They are told to read a diff
+before they run it, which is no sandbox: name only repositories where you would
+run a branch yourself.
+
 ## From a card to a branch
 
 1. The work runs in a T3 thread, in its own worktree and branch. The branch is

@@ -296,7 +296,7 @@ export class Dispatcher {
       return this.save();
     }
     if (r.parked) {
-      if (moved && !isGo(moved)) Object.assign(r, { column: moved, placed: moved });
+      if (moved && !isGo(moved, r)) Object.assign(r, { column: moved, placed: moved });
       const answered = r.column === "Needs you" && ordinal(this.snapshot.threads.get(this.threadOf(r) ?? "")?.latestRunId ?? null) > ordinal(r.runId);
       // Its maintainers can merge it while a question waits for a person.
       const waits = r.column === "To merge" || (r.column === "Needs you" && r.role === "work" && !!r.pull);
@@ -432,7 +432,9 @@ export class Dispatcher {
     const result = readBlock(await this.p.t3.lastReply(thread.id), "card-result");
     if (!result || !["done", "more", "blocked"].includes(String(result.status))) return this.correct(card, r, "Your last message has no readable `card-result` block.");
     const summary = report(result);
-    if (result.status === "blocked") return this.park(card, r, "Needs you", `**Blocked.** ${brief(result)}`);
+    // What it posted so far is there for good.
+    const links = r.asked === prompts.toPost ? lines("Notes", result.notes) : "";
+    if (result.status === "blocked") return this.park(card, r, "Needs you", `**Blocked.** ${brief(result)}${links}`);
     const problem = thread.worktree && r.baseCommit ? await this.p.git.unfinished(thread.worktree, r.baseCommit) : "Your thread has no worktree.";
     if (problem) return this.correct(card, r, problem);
     const tip = await this.p.git.tip(r.repo, r.branch);
@@ -441,7 +443,7 @@ export class Dispatcher {
       if (tip === r.tip) return this.correct(card, r, "You stopped with parts of the card left, and no commit since the last time you did. Go on with them, or say what blocks you.");
       r.tip = tip;
       r.reports = [...(r.reports ?? []), summary];
-      const text = `**A part done by ${r.account}.** ${brief(result)}`;
+      const text = `**A part done by ${r.account}.** ${brief(result)}${links}`;
       if (r.reports.length % TELL_STOPS === 0) return this.park(card, r, "Needs you", `${text}\n\nThis agent stopped ${r.reports.length} times with parts left. If its work goes well, put the card back in Ready.`);
       this.tell(r, text);
       this.recovered(r);
@@ -461,6 +463,14 @@ export class Dispatcher {
           this.recovered(r);
           return this.send(card, r);
         }
+        if (house.reviews.length) {
+          const notes = JSON.stringify(result.notes ?? "");
+          const untold = house.reviews.filter((n) => !new RegExp(`(#|/pull/)${n}\\b`).test(notes));
+          if (untold.length || !/#pullrequestreview-\d|nothing to post/i.test(notes)) return this.correct(card, r, `Your "notes" do not say what became of ${(untold.length ? untold : house.reviews).map((n) => `#${n}`).join(", ")}: the link of the review you posted, or "Nothing to post".`, `\n\n${prompts.toPost}`);
+          this.recovered(r);
+          r.close = true;
+          return this.park(card, r, "Done", `**Reviews done.**${lines("Notes", result.notes)}${lines("Friction", result.friction)}${lines("Next", result.next)}`);
+        }
         const pull = pullOf(result) ?? r.pull;
         if (!pull) return this.correct(card, r, "Your last message names no pull request.", `\n\n${prompts.toSend(r)}`);
         this.recovered(r);
@@ -478,10 +488,10 @@ export class Dispatcher {
     if (since && "base" in since) Object.assign(r, { baseCommit: since.base, merged: null });
     // It may have brought the default branch in, which is not its own work.
     if (house.sends) r.baseCommit = (await this.p.git.start(r.repo, thread.worktree!, r.base).catch(() => null)) ?? r.baseCommit;
-    this.tell(r, `**Work done by ${r.account}${pullOf(result) ? "" : `, on \`${r.branch}\``}.** ${brief(result)}`);
+    this.tell(r, `**Work done by ${r.account}${pullOf(result) ? "" : `, on \`${r.branch}\``}.** ${brief(result)}${links}`);
     this.recovered(r);
     // Work nobody reviewed waits for a person.
-    if (this.config.reviewRounds <= 0) return this.park(card, r, "To merge", null);
+    if (this.config.reviewRounds <= 0) return house.reviews.length ? this.park(card, r, "Needs you", unposted(r)) : this.park(card, r, "To merge", null);
     const answer = [...(r.reports ?? []), summary].join("\n\n");
     // Sent, and changed again on the way: that counts as a round, or it could go on for ever.
     if (r.passed && r.asked && !r.answering && !house.lands) r.rounds++;
@@ -591,6 +601,7 @@ export class Dispatcher {
     Object.assign(r, { role: "work", slot: null });
     if (review.verdict === "pass") {
       r.findings = null;
+      if (!lands && !sends && house.reviews.length) return this.park(card, r, "Needs you", `${text}\n\n${unposted(r)}`);
       if (!lands && !sends) return this.park(card, r, "To merge", house.sends ? `${text}\n\nIts author does not send it any more. Open its pull request, or check that the open one has \`${reviewed.slice(0, 10)}\`.` : text);
       this.tell(r, text);
       this.recovered(r);
@@ -613,7 +624,7 @@ export class Dispatcher {
   /** What maintainers write from now on, its author may not read by itself. */
   private send(card: Card, r: CardRecord): Promise<void> {
     r.heard ??= this.stamp();
-    Object.assign(r, { asked: prompts.toSend(r), answering: false });
+    Object.assign(r, { asked: r.reviews?.length ? prompts.toPost : prompts.toSend(r), answering: false });
     return this.say(card, r, prompts.askedPrompt(r.asked!));
   }
 
@@ -802,7 +813,7 @@ export class Dispatcher {
     const busy = [...this.records.filter((r) => !r.parked), ...others.flatMap((c) => readSpec(c) ?? [])];
     for (const card of this.cards.values()) {
       const record = this.recordOf(card.number);
-      const wanted = record ? record.parked && isGo(this.movedByPerson(card, record)) : card.column === "Ready";
+      const wanted = record ? record.parked && isGo(this.movedByPerson(card, record), record) : card.column === "Ready";
       if (!wanted) continue;
       if (this.isElsewhere(card)) {
         // Both dispatchers can look in the same minute: of two cards on the same files, the higher one starts.
@@ -862,7 +873,7 @@ export class Dispatcher {
     if (!this.hasSlot(account)) return;
     const base = spec.base ?? (await this.p.git.defaultBase(spec.repo).catch(() => "HEAD"));
     await this.p.git.check(spec.repo, base);
-    const r: CardRecord = { ...blank(card), account, slot: account, model, base, repo: spec.repo, touches: spec.touches };
+    const r: CardRecord = { ...blank(card), account, slot: account, model, base, repo: spec.repo, touches: spec.touches, reviews: spec.review };
     r.pending = { kind: "start", title: `#${card.number} ${card.title}`, at: this.stamp() };
     this.records = [...this.records.filter((x) => x.number !== card.number), r];
     this.save();
@@ -872,9 +883,10 @@ export class Dispatcher {
   private async goOn({ card, spec, again }: Start): Promise<void> {
     const r = again!;
     const running = this.running(r);
-    const house = await this.house(r);
     this.recovered(r);
     Object.assign(r, { parked: false, close: false, quiet: 0, touches: spec.touches, placed: card.column });
+    if (r.reviews?.length && spec.review.length) r.reviews = spec.review;
+    const house = await this.house(r);
     if (running) {
       r.slot = this.ownerOf(r);
       return this.show(card, r, "Working");
@@ -889,7 +901,13 @@ export class Dispatcher {
     return this.seat(r);
   }
 
-  private house = async (r: CardRecord): Promise<prompts.House> => ({ lands: await this.lands(r), sends: await this.sends(r), rules: this.config.rules ?? "" });
+  private house = async (r: CardRecord): Promise<prompts.House> => {
+    const { reviews = [] } = r;
+    const rules = this.config.rules ?? "";
+    // Its branch goes nowhere, whoever owns the repository. Nothing is posted that nobody checked.
+    if (reviews.length) return { lands: false, sends: this.config.reviewRounds > 0, reviews, rules };
+    return { lands: await this.lands(r), sends: await this.sends(r), reviews, rules };
+  };
 
   /** Keeps a card that cannot start in Needs you, with the reason, until a person moves it. */
   private refuse(card: Card, reason: string): void {
@@ -1307,8 +1325,8 @@ function readSpec(card: Card): CardSpec | null {
   }
 }
 
-/** Working counts too: it is where a person drags a card they want to see worked on. */
-const isGo = (column: Column | null) => column === "Ready" || column === "Working";
+/** Working counts too: it is where a person drags a card they want to see worked on. To merge does for reviews: they have nothing that is merged. */
+const isGo = (column: Column | null, r?: CardRecord) => column === "Ready" || column === "Working" || (column === "To merge" && !!r?.reviews?.length);
 
 const noUsage = (names: string[]) => `T3 has reported no usage for ${names.join(", ")} for ${TELL_QUIET / 60} hours. Check in T3 that the account is signed in.`;
 
@@ -1338,6 +1356,8 @@ function brief(result: Record<string, unknown>): string {
   const pull = pullOf(result);
   return `${result.summary ?? ""}${pull ? `\n\nPull request: ${pull}` : ""}${lines("Friction", result.friction)}${lines("Next", result.next)}`;
 }
+
+const unposted = (r: CardRecord) => `Nobody posts these reviews: they are the files \`review-*.md\` on \`${r.branch}\`. Post those that are not there yet, then put the card in Done.`;
 
 /** All of it, for the reviewer. */
 const report = (result: Record<string, unknown>) => `${result.summary ?? ""}${lines("Notes", result.notes)}${lines("Checks", result.checks)}`;

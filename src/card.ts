@@ -10,7 +10,7 @@ const blockOf = (body: string) => /```card\r?\n([\s\S]*?)```/.exec(body)?.[1];
 export function parseCard(body: string): CardSpec {
   const block = blockOf(body);
   if (block === undefined) throw new Error("the issue has no ```card block");
-  const known = ["repo", "base", "accounts", "model", "depends", "touches", "machine"];
+  const known = ["repo", "base", "accounts", "model", "depends", "touches", "machine", "review"];
   const fields: Record<string, string> = {};
   for (const line of block.split(/\r?\n/)) {
     if (!line.trim()) continue;
@@ -19,17 +19,19 @@ export function parseCard(body: string): CardSpec {
     if (value) fields[key] = value;
   }
   if (!fields.repo) throw new Error("the card block names no `repo`");
-  const depends = list(fields.depends).map((d) => {
-    const number = /^#?(\d+)$/.exec(d)?.[1];
-    if (!number) throw new Error(`\`depends\` takes issue numbers, not \`${d}\``);
-    return Number(number);
-  });
+  const numbers = (key: string, what: string) =>
+    list(fields[key]).map((d) => {
+      const number = /^#?(\d+)$/.exec(d)?.[1];
+      if (!number) throw new Error(`\`${key}\` takes ${what} numbers, not \`${d}\``);
+      return Number(number);
+    });
   return {
     repo: path.resolve(fields.repo.replace(/^~(?=\/|$)/, os.homedir())),
     base: fields.base ?? null,
     accounts: list(fields.accounts),
     model: fields.model ?? null,
-    depends,
+    depends: numbers("depends", "issue"),
+    review: numbers("review", "pull request"),
     touches: list(fields.touches).map((p) => p.replace(/^\.?\//, "").replace(/\/?\**$/, "").replace(/^\.$/, "")),
     machine: fields.machine ?? null,
   };
