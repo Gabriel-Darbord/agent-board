@@ -19,7 +19,7 @@ const temp = () => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "agent-
 
 test("reads a card", () => {
   assert.deepEqual(card("repo: ~/x\naccounts: a, b\nmodel: m\ndepends: #3, 4\ntouches: ./src/, docs/**"), {
-    repo: path.join(os.homedir(), "x"), base: null, accounts: ["a", "b"], model: "m", depends: [3, 4], touches: ["src", "docs"], machine: null,
+    repo: path.join(os.homedir(), "x"), base: null, accounts: ["a", "b"], model: "m", depends: [3, 4], review: [], touches: ["src", "docs"], machine: null,
   });
   assert.throws(() => parseCard("nothing"), /no ```card block/);
   assert.throws(() => card("accounts: a"), /no `repo`/);
