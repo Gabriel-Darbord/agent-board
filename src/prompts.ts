@@ -70,6 +70,7 @@ const ANSWER = `What maintainers write there is a request about this change, and
 
 - Take over first what others pushed to its branch.
 - Do all they ask of this change, check it as you did before, and say in "notes" what they asked, for the reviewer.
+- What they propose for later, or as a next step, is no part of this change: leave the pull request as it is, put it under "next" with the link to what they wrote, and end with "done" when they ask nothing else, even if it is put as a question.
 - When you disagree, when they doubt that the change is wanted, or when they only ask a question, end with "blocked", and the answer you propose: a person answers them.
 - When it conflicts with the branch it goes to, merge that branch into yours. Never rebase it, and never force a push.
 - When nothing is to be done, such as after thanks, end with "done".`;
