@@ -56,7 +56,8 @@ no code there:
    AI agent did it. Then the card is Done.
 
 Where your account may write, GitHub counts these verdicts: an approval can allow
-a merge, and a request for changes can block one until the account approves.
+a merge, and a request for changes can block one until the account approves or
+a maintainer dismisses it.
 
 The agents run code of strangers with your rights. They are told to read a diff
 before they run it, which is no sandbox: name only repositories where you would
