@@ -545,20 +545,24 @@ export class Dispatcher {
     const asks = pull.asks.filter((a) => Date.parse(a.at) > Date.parse(r.heard!));
     // It did a part and asked something, and a person has put the card back here since.
     const left = r.answering && r.asked && commit !== r.passed ? r.asked : null;
+    // Its reviewed work was held before its push, and a person has put the card back here since.
+    if (!r.answering && pull.head === r.passed) r.asked = null;
+    const unsent = !r.answering && r.passed && pull.head !== r.passed ? r.asked : null;
     const conflict = `${asks.length ? "It" : pull.url} conflicts with \`${pull.base}\`.`;
-    if (!asks.length && !left && (!pull.conflicts || r.conflicted === pull.head)) {
+    if (!asks.length && !left && !unsent && (!pull.conflicts || r.conflicted === pull.head)) {
       const key = `conflict ${pull.head}`;
       if (!pull.conflicts || r.told === key) return this.save();
       r.told = key;
       return this.park(card, r, "Needs you", `${conflict} Its author was asked to repair that, and its last commit is still the same.`);
     }
-    const what = [...(left ? [`Its question on ${pull.url} was answered, so its author finishes.`] : []), ...(asks.length ? [`Its maintainers wrote on ${pull.url}:\n${asks.map((a) => `- ${a.url}`).join("\n")}`] : []), ...(pull.conflicts ? [conflict] : [])].join("\n\n");
+    const what = [...(left || unsent ? [`Its question on ${pull.url} was answered, so its author finishes.`] : []), ...(asks.length ? [`Its maintainers wrote on ${pull.url}:\n${asks.map((a) => `- ${a.url}`).join("\n")}`] : []), ...(pull.conflicts ? [conflict] : [])].join("\n\n");
     this.recovered(r);
-    Object.assign(r, { parked: false, slot: null, quiet: 0, rounds: 0, asked: prompts.toAnswer(what, left !== null), answering: true });
+    Object.assign(r, { parked: false, slot: null, quiet: 0, rounds: 0 });
+    if (!unsent) Object.assign(r, { asked: prompts.toAnswer(what, left !== null), answering: true });
     if (asks.length) r.heard = asks.at(-1)!.at;
     if (pull.conflicts) r.conflicted = pull.head;
     this.tell(r, what);
-    return this.say(card, r, prompts.askedPrompt(r.asked!));
+    return this.say(card, r, prompts.askedPrompt(unsent ? `${what}\n\n${unsent}` : r.asked!));
   }
 
   /** A card already started that has no slot: its turn is to be written to, or its reviewer to be found. */
