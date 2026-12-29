@@ -1345,6 +1345,61 @@ test("what a maintainer writes brings the card back to its author, once, and the
   assert.equal(f.comments.at(-1)!.text, `Its maintainers wrote on ${PULL}:\n- ${PULL}#comment-3`);
 });
 
+test("reviewed work that was held before its push is sent once a person puts the card back to To merge", async () => {
+  for (const again of [false, true]) {
+    const f = await sent();
+    ask(f, `${PULL}#1`);
+    await f.pass(20);
+    f.tips.set("card-1", "what they asked for");
+    await answer(f, "#1", "card-result", opened);
+    await answer(f, "Review", "card-review", PASS);
+    await answer(f, "#1", "card-result", { ...opened, status: "blocked" });
+    assert.equal(f.column(1), "Needs you");
+    if (again) ask(f, `${PULL}#2`);
+    f.cards[0]!.column = "To merge";
+    await f.pass(20);
+    assert.equal(f.column(1), "Working");
+    assert.match(f.sent.at(-1)!.message, again ? /pull\/1#2[^]*Push that branch alone/ : /was answered[^]*Push that branch alone/);
+    assert.doesNotMatch(f.sent.at(-1)!.message, /Push nothing, even/);
+    await answer(f, "#1", "card-result", opened);
+    assert.match(f.comments.at(-1)!.text, /^\*\*Pull request updated\*\*/);
+    f.remote.open!.head = "what they asked for";
+    const { length } = f.sent;
+    await f.pass(60);
+    assert.equal(f.sent.length, length, "once");
+  }
+});
+
+test("a question that only a person can answer, with all work pushed, does not start its author again", async () => {
+  const f = await sent();
+  ask(f, `${PULL}#1`);
+  await f.pass(20);
+  await answer(f, "#1", "card-result", { ...opened, status: "blocked" });
+  f.cards[0]!.column = "To merge";
+  const { length } = f.sent;
+  await f.pass(60);
+  assert.equal(f.column(1), "To merge");
+  assert.equal(f.sent.length, length);
+});
+
+test("work that was pushed before its author stopped is not sent again when somebody else pushes to its branch", async () => {
+  const f = await sent();
+  ask(f, `${PULL}#1`);
+  await f.pass(20);
+  f.tips.set("card-1", "what they asked for");
+  await answer(f, "#1", "card-result", opened);
+  await answer(f, "Review", "card-review", PASS);
+  f.remote.open!.head = "what they asked for";
+  await answer(f, "#1", "card-result", { ...opened, status: "blocked" });
+  f.cards[0]!.column = "To merge";
+  const { length } = f.sent;
+  await f.pass(20);
+  f.remote.open!.head = "the base merged by a maintainer";
+  await f.pass(60);
+  assert.equal(f.column(1), "To merge");
+  assert.equal(f.sent.length, length);
+});
+
 test("maintainers can ask as often as they want", async () => {
   const f = await sent();
   for (let i = 0; i < 6; i++) {

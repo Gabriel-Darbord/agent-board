@@ -68,9 +68,12 @@ Done, and two cards whose `touches` overlap never run together on one computer.
    comments or asks for changes, or when it conflicts, the card says so and its
    author goes on: it does what is asked, and that is reviewed before it is pushed.
    It then resolves the review conversations whose request is done, and asks for a
-   new review where GitHub lets it. The agents write no answer there. A question, or
-   a doubt whether the change is wanted, brings the card to *Needs you*: answer
-   there, then move the card back to *To merge*. When anybody else asks for something
+   new review where GitHub lets it. When words help the maintainers more than a
+   commit, the author answers them, under the name of your GitHub account: a
+   question, a request it has a reason not to follow, a doubt that a fact can
+   settle. It stays silent when it has nothing new to say, and leaves the decision
+   to them. What only you can answer brings the card to *Needs you*: answer there,
+   then move the card back to *To merge*. When anybody else asks for something
    worth doing, comment on the card and move it to Ready. A pull request closed
    without a merge for a day ends its card.
 6. Anywhere else, and in a clone whose `origin` is a fork, the card waits in
