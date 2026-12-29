@@ -1353,7 +1353,9 @@ test("reviews of what others opened are checked by another agent, posted by thei
     }, "review: #12, 15");
     assert.match(f.started[0]!.message, /review pull requests[^]*#12, #15[^]*post nothing: once/);
     assert.match(f.started[1]!.message, /Check reviews before they are posted[^]*#12, #15/);
-    assert.match(f.sent.at(-1)!.message, /Now post them/);
+    // Both the agent that writes a review and the one that checks it know the verdicts, and it is posted with its own.
+    for (const { message } of f.started) for (const verdict of ["REQUEST_CHANGES", "APPROVE", "COMMENT"]) assert.ok(message.includes(`\`${verdict}\`:`), verdict);
+    assert.match(f.sent.at(-1)!.message, /Now post them[^]*verdict of its file as the `event`/);
     assert.equal(f.column(1), "Working");
     await answer(f, "#1", "card-result", { ...DONE, pullRequest: "https://github.com/pharo-project/pharo/pull/12", notes: "all good" });
     assert.match(f.sent.at(-1)!.message, /do not say what became of #12, #15[^]*Now post them/);

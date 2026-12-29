@@ -51,8 +51,13 @@ no code there:
    that stays on this computer.
 2. Another agent tries to refute each finding.
 3. The author posts what is left, one review for each pull request, under the name
-   of your GitHub account. It is a comment, never an approval or a request for
-   changes, and its last line says that an AI agent did it. Then the card is Done.
+   of your GitHub account: findings on their lines of the diff, and a verdict,
+   which approves, requests changes or only comments. Its last line says that an
+   AI agent did it. Then the card is Done.
+
+Where your account may write, GitHub counts these verdicts: an approval can allow
+a merge, and a request for changes can block one until the account approves or
+a maintainer dismisses it.
 
 The agents run code of strangers with your rights. They are told to read a diff
 before they run it, which is no sandbox: name only repositories where you would
