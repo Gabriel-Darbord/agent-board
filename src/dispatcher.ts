@@ -599,7 +599,9 @@ export class Dispatcher {
       if (checking?.commit !== tip) r.quiet = 0;
       Object.assign(r, { checking: { commit: tip, result }, slot: null, runId: thread.latestRunId });
       const way = await this.p.git.way(r.repo, r.branch, tip, since && "base" in since ? since.base : r.baseCommit!);
-      if (way.at !== "landed" && way.at !== "behind" && this.waitForChecks(card, r, way.checks, tip)) return;
+      // A conflict can prevent workflows from starting. Once they run, a rebase can wait until after review.
+      const rebaseFirst = way.at === "behind" && way.checks === "none";
+      if (way.at !== "landed" && !rebaseFirst && this.waitForChecks(card, r, way.checks, tip)) return;
       r.checking = null;
       if (way.at !== "landed") {
         if (typeof way.checks === "object") {
@@ -607,8 +609,7 @@ export class Dispatcher {
           this.tell(r, `**Checks failed for ${r.account}.** ${brief(result)}`);
           return this.checksFailed(card, r, way.checks.failed);
         }
-        // A conflict can prevent GitHub from starting any workflow.
-        if (way.at === "behind") {
+        if (rebaseFirst) {
           if (r.rebaseTip === tip) return this.correct(card, r, prompts.rebasePrompt(r));
           r.rebaseTip = tip;
           r.reports = [...(r.reports ?? []), summary];

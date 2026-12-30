@@ -78,8 +78,9 @@ They still read the whole diff before running code from other people.
    see the commit. Success starts review without another turn for the author.
    Failure sends the names of the failed workflows to the author. The author
    can try up to `reviewRounds` fixes before each review. An unreadable report
-   does not use a fix. When the base branch moves, the dispatcher asks for
-   a rebase before waiting for workflows that a conflict could prevent.
+   does not use a fix. If the branch is behind and no workflow has started,
+   the dispatcher asks for a rebase because a conflict can prevent checks
+   from starting. Once checks start, any rebase waits until after review.
    A missing pull request or workflows that never start also go back to the author.
 2. Another provider reviews it, in a worktree of its own. When that provider has
    no room left or no free slot, another session of the author's provider does it

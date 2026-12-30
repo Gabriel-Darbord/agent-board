@@ -1147,6 +1147,31 @@ test("red checks before review have their own budget, even after an unreadable a
   assert.doesNotMatch(f.comments.at(-1)!.text, /did not finish|Read their logs/);
 });
 
+for (const checks of ["passed", "running"] as const) {
+  test(`a behind branch with checks ${checks} waits until after review to rebase`, async () => {
+    const f = fakes();
+    Object.assign(f.remote, { owner: "o", at: "behind", checks });
+    f.card(1);
+    await f.tick();
+    await answer(f, "#1", "card-result", DONE);
+    assert.equal(f.sent.length, 0);
+    if (checks === "running") {
+      f.restart();
+      await f.pass(12);
+      assert.equal(f.started.length, 1);
+      assert.equal(f.records()[0]!.slot, null);
+      f.remote.checks = "passed";
+      await f.tick();
+    }
+    assert.equal(f.started[1]!.base, TIP);
+    assert.equal(f.sent.length, 0);
+    await answer(f, "Review", "card-review", PASS);
+    await f.tick();
+    assert.equal(f.sent.length, 1);
+    assert.match(f.sent[0]!.message, /rebase/);
+  });
+}
+
 test("a behind branch with no workflows gets a rebase before its first review", async () => {
   const f = fakes();
   Object.assign(f.remote, { owner: "o", at: "behind", checks: "none" });
