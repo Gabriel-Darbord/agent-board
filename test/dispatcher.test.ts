@@ -1124,6 +1124,47 @@ test("a failed check goes to the author once before review and preserves the ear
   assert.equal(f.records()[0]!.rounds, 0);
 });
 
+test("red checks before review have their own budget, even after an unreadable answer", async () => {
+  const f = fakes((c) => (c.reviewRounds = 5));
+  f.remote.owner = "o";
+  f.card(1);
+  await f.tick();
+  await answer(f, "#1", "card-result", {});
+  for (let n = 1; n <= 5; n++) {
+    f.remote.checks = { failed: [`job${n}`] };
+    f.tips.set("card-1", `fix${n}`);
+    await answer(f, "#1", "card-result", DONE);
+    assert.equal(f.column(1), "Working");
+    assert.match(f.sent.at(-1)!.message, new RegExp(`job${n}`));
+    f.restart();
+  }
+  assert.equal(f.records()[0]!.badAnswers, 0);
+  assert.equal(f.records()[0]!.rounds, 0);
+  f.remote.checks = { failed: ["last"] };
+  await answer(f, "#1", "card-result", DONE);
+  assert.equal(f.column(1), "Needs you");
+  assert.match(f.comments.at(-1)!.text, /still fail after 5 rounds of fixes: last/);
+  assert.doesNotMatch(f.comments.at(-1)!.text, /did not finish|Read their logs/);
+});
+
+test("a behind branch with no workflows gets a rebase before its first review", async () => {
+  const f = fakes();
+  Object.assign(f.remote, { owner: "o", at: "behind", checks: "none" });
+  f.card(1);
+  await f.tick();
+  for (let i = 0; i < 4; i++) {
+    f.tips.set("card-1", `tip${i}`);
+    await answer(f, "#1", "card-result", DONE);
+    assert.match(f.sent.at(-1)?.message ?? "", /rebase/);
+    assert.doesNotMatch(f.sent.at(-1)!.message, /passed its review|no open pull request/);
+  }
+  Object.assign(f.remote, { at: "ready", checks: "passed" });
+  f.tips.set("card-1", "rebased");
+  await answer(f, "#1", "card-result", DONE);
+  assert.equal(f.started[1]!.base, "rebased");
+  assert.doesNotMatch(f.started[1]!.message, /From the second review on/);
+});
+
 test("a new turn while checks run supersedes the saved report", async () => {
   const f = fakes();
   f.remote.owner = "o";
@@ -1218,7 +1259,8 @@ test("workflows that keep failing end with a person", async () => {
 });
 
 test("a rebase that changes nothing in the work needs no second review", async () => {
-  const f = await reviewed((f) => (f.remote.at = "behind"));
+  const f = await reviewed();
+  f.remote.at = "behind";
   await f.pass(2);
   assert.match(f.sent.at(-1)!.message, /rebase/);
   f.tips.set("card-1", "rebased");
@@ -1258,7 +1300,8 @@ test("a landing goes on without its author's thread, and stops when a person wri
 });
 
 test("a default branch that moves often does not count against the author", async () => {
-  const f = await reviewed((f) => Object.assign(f.remote, { at: "behind", same: true }));
+  const f = await reviewed();
+  Object.assign(f.remote, { at: "behind", same: true });
   for (let n = 0; n < 6; n++) {
     await f.pass(2);
     f.tips.set("card-1", `rebased ${n}`);

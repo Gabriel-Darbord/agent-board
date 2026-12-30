@@ -576,14 +576,28 @@ export class Dispatcher {
       if (checking?.commit !== tip) r.quiet = 0;
       Object.assign(r, { checking: { commit: tip, result }, slot: null, runId: thread.latestRunId });
       const way = await this.p.git.way(r.repo, r.branch, tip, since && "base" in since ? since.base : r.baseCommit!);
-      if (way.at !== "landed" && this.waitForChecks(card, r, way.checks, tip)) return;
+      if (way.at !== "landed" && way.at !== "behind" && this.waitForChecks(card, r, way.checks, tip)) return;
       r.checking = null;
-      if (way.at !== "landed" && (typeof way.checks === "object" || way.checks === "none" || !way.pull)) {
-        r.reports = [...(r.reports ?? []), summary];
-        // The next report covers the fix alone. Keep what the author said about this push.
-        this.tell(r, `**Checks sent back to ${r.account}.** ${brief(result)}`);
-        return this.correct(card, r, typeof way.checks === "object" ? prompts.brokenPrompt(r.branch, way.checks.failed) : prompts.uncheckedPrompt(r));
+      if (way.at !== "landed") {
+        if (typeof way.checks === "object") {
+          r.reports = [...(r.reports ?? []), summary];
+          this.tell(r, `**Checks failed for ${r.account}.** ${brief(result)}`);
+          return this.checksFailed(card, r, way.checks.failed);
+        }
+        // A conflict can prevent GitHub from starting any workflow.
+        if (way.at === "behind") {
+          if (r.rebaseTip === tip) return this.correct(card, r, prompts.rebasePrompt(r));
+          r.rebaseTip = tip;
+          r.reports = [...(r.reports ?? []), summary];
+          this.recovered(r);
+          return this.say(card, r, prompts.askedPrompt(prompts.rebasePrompt(r)));
+        }
+        if (way.checks === "none" || !way.pull) {
+          r.reports = [...(r.reports ?? []), summary];
+          return this.correct(card, r, prompts.uncheckedPrompt(r));
+        }
       }
+      Object.assign(r, { checkFixes: 0, rebaseTip: null });
     }
     if (since && "base" in since) Object.assign(r, { baseCommit: since.base, merged: null });
     // It may have brought the default branch in, which is not its own work.
@@ -745,8 +759,8 @@ export class Dispatcher {
   private async land(card: Card, r: CardRecord): Promise<void> {
     const commit = r.passed!;
     if (!r.merged && !(await this.lands(r))) return this.park(card, r, "To merge", "`lands` does not name its repository any more, so it is not merged by itself.");
-    const back = (problem: string, why = "") => {
-      if (!this.snapshot.threads.has(r.threadId ?? "")) return this.park(card, r, "Needs you", `${why}${lost(r)}`);
+    const back = (problem: string) => {
+      if (!this.snapshot.threads.has(r.threadId ?? "")) return this.park(card, r, "Needs you", lost(r));
       r.landing = false;
       return this.correct(card, r, problem);
     };
@@ -767,11 +781,7 @@ export class Dispatcher {
     }
     if (way?.at === "foreign") return this.park(card, r, "To merge", "Its branch started from commits that are not on the default branch, so it is not merged by itself.");
     const checks = way ? way.checks : await this.p.git.checks(r.repo, r.merged!);
-    if (typeof checks === "object") {
-      if (r.rounds >= this.config.reviewRounds) return this.park(card, r, "Needs you", `These workflows still fail after ${r.rounds} rounds of fixes: ${checks.failed.join(", ")}.${r.merged ? ` The work is on the default branch, as \`${r.merged}\`.` : ""}`);
-      r.rounds++;
-      return back(prompts.brokenPrompt(r.branch, checks.failed, r.merged), `These workflows failed on ${r.merged ? "the default branch" : "its last commit"}: ${checks.failed.join(", ")}. `);
-    }
+    if (typeof checks === "object") return this.checksFailed(card, r, checks.failed);
     if (way?.at === "behind") return back(prompts.rebasePrompt(r));
     if (this.waitForChecks(card, r, checks, r.merged ?? commit)) return;
     if (way) {
@@ -784,6 +794,21 @@ export class Dispatcher {
     const open = await this.p.git.unprotected(r.repo).catch(() => null);
     r.close = true;
     return this.park(card, r, "Done", `**On the default branch**, as \`${r.merged}\`${checks === "passed" ? ", with its checks passed" : ""}.${open ? `\n\nThat branch is not protected: \`agent-board protect ${open}\` gives it our ruleset.` : ""}`);
+  }
+
+  private async checksFailed(card: Card, r: CardRecord, failed: string[]): Promise<void> {
+    const fixes = r.landing ? r.rounds : (r.checkFixes ?? 0);
+    const merged = r.landing ? r.merged : null;
+    if (fixes >= this.config.reviewRounds) {
+      const after = fixes ? ` still fail after ${fixes} rounds of fixes` : " failed";
+      return this.park(card, r, "Needs you", `These workflows${after}: ${failed.join(", ")}.${merged ? ` The work is on the default branch, as \`${merged}\`.` : ""}`);
+    }
+    if (!this.snapshot.threads.has(r.threadId ?? "")) return this.park(card, r, "Needs you", `These workflows failed on ${merged ? "the default branch" : "its last commit"}: ${failed.join(", ")}. ${lost(r)}`);
+    if (r.landing) r.rounds++;
+    else r.checkFixes = fixes + 1;
+    r.landing = false;
+    this.recovered(r);
+    return this.say(card, r, prompts.askedPrompt(prompts.brokenPrompt(r.branch, failed, merged)));
   }
 
   private waitForChecks(card: Card, r: CardRecord, checks: Checks, commit: string): boolean {
@@ -1004,7 +1029,7 @@ export class Dispatcher {
       return this.show(card, r, "Working");
     }
     if (r.role === "work") {
-      r.rounds = 0;
+      Object.assign(r, { rounds: 0, checkFixes: 0, rebaseTip: null });
       // Its author is told to read all that is there.
       if (house.sends && r.pull) r.heard = this.stamp();
     }

@@ -100,7 +100,7 @@ ${card.body.trim()}
 
 ${rules(house)}${RESULT}`;
 
-export const rebasePrompt = (r: CardRecord) => `Your work passed its review, but the remote's default branch has moved. Fetch, rebase \`${r.branch}\` on it, run the tests again, and push \`${r.branch}\` alone, with \`--force-with-lease\`. Your work is reviewed again only if its own changes differ after that. ${CHECKS}`;
+export const rebasePrompt = (r: CardRecord) => `The remote's default branch has moved. Fetch, rebase \`${r.branch}\` on it, run the tests again, and push \`${r.branch}\` alone, with \`--force-with-lease\`. Resolve any conflicts and open a draft pull request if none is open. ${CHECKS}`;
 
 const LOCAL = "Push nothing, even when a pull request is open: once your work is reviewed, you are asked to.";
 const UNPOSTED = "Push nothing and post nothing: once another agent has checked your reviews, you are asked to post them.";

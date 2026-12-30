@@ -157,6 +157,10 @@ export interface CardRecord {
   merged?: string | null;
   /** The author's report while the dispatcher checks its commit before review. */
   checking?: { commit: string; result: Record<string, unknown> } | null;
+  /** Failed workflows sent back before the next review, separate from malformed answers. */
+  checkFixes?: number;
+  /** A request to rebase this commit is outstanding. */
+  rebaseTip?: string | null;
   /** `passed` is on its way to the default branch, or its checks run there. */
   landing?: boolean;
   /** What the author said each time it stopped with parts left, for the reviewer. */
