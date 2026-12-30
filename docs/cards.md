@@ -80,9 +80,7 @@ They still read the whole diff before running code from other people.
    pull request or workflows that never start also go back to the author.
 2. Another provider reviews it, in a worktree of its own. When that provider has
    no room left or no free slot, another session of the author's provider does it
-   instead. When a review fails twice in a row, it goes once to another account,
-   of another provider if possible: some refuse to review network or security
-   code. A later round waits 15 minutes for the reviewer that knows the work.
+   instead. A later round waits 15 minutes for the reviewer that knows the work.
 3. Its findings go back to the author, `reviewRounds` times at most. From the
    second review on, only a wrong result, lost data, a regression, a failed
    check or an earlier finding still open sends the work back. The reviewer
@@ -127,6 +125,15 @@ account before its reset, the dispatcher restarts the thread within a few
 minutes: it has T3 Code read the usage of each account again every ten minutes,
 and that of an account at a limit every two.
 
+When T3 reports that a provider’s safety filter refused work or a review, the
+dispatcher looks for another account at once. It prefers a different provider.
+The new author keeps the thread and worktree if T3 made one. A new reviewer
+starts in a fresh thread at the same commit. The card’s `accounts` and `model`
+still apply to the author. If all alternatives are busy, the card waits without
+holding a slot. If none are eligible or all have refused, it goes to *Needs you*.
+
+A review that fails twice in a row for another reason goes to another account
+once, with a different provider when possible.
 Anything else that fails, such as a provider, the network or T3 Code itself, is
 tried again after 5 minutes, then 30, then every hour. The card says so from the
 third failure, keeps its slot, and gives it up after 24. Moving it to Ready

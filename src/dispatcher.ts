@@ -22,7 +22,7 @@ const MOVE_SETTLES = 90_000;
 const RETRY_AFTER = [5, 30, 60];
 /** The same for a limit that has reset: the wait is over, so the first attempt is at once. */
 const RESUME_AFTER = [0, 30, 60];
-/** A review whose turns fail this often in a row goes to another account: its provider is down, or refuses the content each time. */
+/** A review whose turns fail this often in a row goes to another account: its provider may be down. */
 const CHANGE_FAILURES = 2;
 const TELL_FAILURES = 3;
 const MAX_FAILURES = 24;
@@ -106,6 +106,17 @@ export function stateOf(thread: Thread | undefined, expected: string | null): St
     default:
       return "busy";
   }
+}
+
+/** A provider refusal is final for this account. A network or service error can clear. */
+function safetyRefusal(thread: Thread): boolean {
+  const code = /\b(content_filter|content_policy_violation|safety_filter|safety_refusal)\b/i;
+  const error = thread.error ?? "";
+  return code.test(thread.errorClass ?? "") || code.test(error)
+    || /\b(content|request|prompt) (was |has been |is )?flagged\b/i.test(error)
+    || /\b(blocked|refused|rejected|flagged|filtered)\b.*\b(safety|content (filter|policy)|cybersecurity risk)\b/i.test(error)
+    || /\b(safety|content) (filter|system|policy)\b.*\b(blocked|refused|rejected|flagged|triggered)\b/i.test(error)
+    || /\bviolat(es?|ed|ing) (our |the )?(usage|content|safety) polic(y|ies)\b/i.test(error);
 }
 
 /** A card that can go on now: a new one, or one a person put back in Ready. */
@@ -398,6 +409,7 @@ export class Dispatcher {
         return this.show(card, r, "Limited");
       }
       case "failed":
+        if (safetyRefusal(thread!)) return this.changeAccount(card, r, thread!);
         await this.afterFailure(card, r, thread!, RETRY_AFTER, "Working");
         return this.reviewerFails(r, thread!);
       case "cut":
@@ -418,6 +430,45 @@ export class Dispatcher {
     const seen = thread ? `${thread.latestRunId} ${thread.status} ${thread.updatedAt}` : "gone";
     if (r.seen === seen) r.quiet++;
     else Object.assign(r, { seen, quiet: 0 });
+  }
+
+  /** A refusal never schedules a retry on the same account, even while the others are busy. */
+  private async changeAccount(card: Card, r: CardRecord, thread: Thread): Promise<void> {
+    const name = this.ownerOf(r)!;
+    const account = this.config.accounts[name];
+    const refused = new Set(r.refused);
+    if (account) refused.add(account.instance);
+    Object.assign(r, { refused: [...refused], slot: null, retryAt: null, failures: 0, held: null });
+    const none = () => this.park(card, r, "Needs you", `The safety filter of ${name} refused this ${r.role}. No other eligible account is left.`);
+    if (r.role === "review") {
+      if (!this.mayReview(r).length) return none();
+      await this.p.t3.settle(thread);
+      Object.assign(r, { failedReviewer: name, reviewThreadId: null });
+      return this.show(card, r, "Working");
+    }
+
+    const spec = readSpec(card);
+    if (!spec) return this.park(card, r, "Needs you", "The card cannot be read to choose another account.");
+    const accounts = this.config.accounts;
+    const names = (spec.accounts.length ? spec.accounts : Object.keys(accounts)).filter((n) => {
+      const a = accounts[n];
+      return a && a.slots > 0 && !isOff(a) && a.weeklyMax !== 0 && !refused.has(a.instance);
+    });
+    if (!names.length) return none();
+    const others = names.filter((n) => accounts[n]!.provider !== account?.provider);
+    const next = this.config.paused ? null : this.pick(others, spec.model, "card") ?? this.pick(names, spec.model, "card");
+    if (!next) return this.show(card, r, names.some((n) => !this.roomProblem(n, spec.model, "card")) ? "Working" : "Limited");
+
+    const model = spec.model ?? accounts[next]!.model;
+    if (thread.worktree) await this.p.t3.configure(thread.id, accounts[next]!, model);
+    else await this.p.t3.settle(thread);
+    this.p.log(`#${r.number} changes its author after a safety refusal: ${name} to ${next}`);
+    Object.assign(r, { account: next, model, slot: next });
+    if (thread.worktree) return this.say(card, r, prompts.resumePrompt);
+    r.threadId = null;
+    r.pending = { kind: "start", title: thread.title, at: this.stamp() };
+    this.save();
+    return this.deliver(card, r);
   }
 
   private async afterFailure(card: Card, r: CardRecord, thread: Thread, delays: number[], column: Column): Promise<void> {
@@ -765,6 +816,11 @@ export class Dispatcher {
    * the author's provider reviews too: the work would wait for hours while an account is left idle.
    */
   private reviewerNow(r: CardRecord): string | null {
+    if (r.refused?.length) {
+      const names = this.mayReview(r);
+      const provider = this.config.accounts[r.failedReviewer ?? ""]?.provider;
+      return this.pick(names.filter((n) => this.config.accounts[n]!.provider !== provider), null, "review") ?? this.pick(names, null, "review");
+    }
     const wanted = this.reviewers(r);
     const now = this.pick(wanted, null, "review");
     if (now || wanted.some((n) => !this.snapshot.usage.has(this.config.accounts[n]!.instance))) return now;
@@ -773,9 +829,12 @@ export class Dispatcher {
 
   /** The accounts with slots here. After one failed at this review, those of another provider, or else the others, while their week lasts. */
   private mayReview(r: CardRecord): string[] {
-    const names = Object.keys(this.config.accounts).filter((n) => this.config.accounts[n]!.slots > 0 && !isOff(this.config.accounts[n]!));
+    const names = Object.keys(this.config.accounts).filter((n) => {
+      const a = this.config.accounts[n]!;
+      return a.slots > 0 && !isOff(a) && !r.refused?.includes(a.instance);
+    });
     const failed = this.config.accounts[r.failedReviewer ?? ""];
-    if (!failed) return names;
+    if (!failed || r.refused?.length) return names;
     const others = names.filter((n) => n !== r.failedReviewer);
     return [others.filter((n) => this.config.accounts[n]!.provider !== failed.provider), others].find((all) => all.some((n) => !this.weekIsOver(n))) ?? names;
   }
@@ -1200,7 +1259,7 @@ export class Dispatcher {
   private reviewerIsThere = (r: CardRecord) => r.reviewThreadId !== null && this.snapshot.threads.has(r.reviewThreadId) && (this.config.accounts[r.reviewAccount ?? ""]?.slots ?? 0) > 0;
   private stamp = (after = 0) => new Date(this.now() + after).toISOString();
   private mayRetry = (r: CardRecord) => !r.retryAt || this.now() >= Date.parse(r.retryAt);
-  private recovered = (r: CardRecord) => void Object.assign(r, { failures: 0, badAnswers: 0, retryAt: null, told: null, failedReviewer: null });
+  private recovered = (r: CardRecord) => void Object.assign(r, { failures: 0, badAnswers: 0, retryAt: null, told: null, failedReviewer: null, refused: [] });
 
   private running(r: CardRecord): boolean {
     const id = this.threadOf(r);

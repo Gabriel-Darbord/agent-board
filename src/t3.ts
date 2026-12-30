@@ -17,6 +17,8 @@ export interface T3 {
   refreshUsage(instance: string): Promise<void>;
   /** Without a branch, the thread works in the folder itself. */
   start(o: { repo: string; title: string; message: string; branch?: { name: string; from: string }; account: AccountConfig; model: string }): Promise<{ threadId: string; runId: string | null }>;
+  /** Keep the thread, its history and its worktree when another account takes over. */
+  configure(threadId: string, account: AccountConfig, model: string): Promise<void>;
   send(threadId: string, message: string): Promise<{ runId: string | null }>;
   /** True when the thread has this message in a run after the `after`th. */
   heard(threadId: string, message: string, after: number): Promise<boolean>;
@@ -216,9 +218,18 @@ export class CliT3 implements T3 {
     await this.session("orchestration:operate", (origin, token) => call(origin, token, "orchestration.dispatchCommand", payload, (m) => (m._tag === "Exit" ? succeeded(m.exit) : undefined)));
   }
 
+  private selection(account: AccountConfig, model: string): string[] {
+    const args = ["--provider", account.instance, "--model", model];
+    for (const [id, value] of Object.entries(account.options ?? {})) args.push("--option", `${id}=${value}`);
+    return args;
+  }
+
+  async configure(threadId: string, account: AccountConfig, model: string) {
+    await this.cli(["thread", "configure", "--json", ...this.selection(account, model), threadId]);
+  }
+
   async start(o: Parameters<T3["start"]>[0]) {
-    const args = ["thread", "start", "--json", "--title", o.title, "--provider", o.account.instance, "--model", o.model];
-    for (const [id, value] of Object.entries(o.account.options ?? {})) args.push("--option", `${id}=${value}`);
+    const args = ["thread", "start", "--json", "--title", o.title, ...this.selection(o.account, o.model)];
     if (o.branch) args.push("--worktree", o.branch.from, "--branch", o.branch.name);
     args.push(o.repo, "-");
     // Without a project of its own, a repository belongs to the project of a folder above it, and

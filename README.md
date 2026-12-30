@@ -43,6 +43,9 @@ Authors and reviewers search files first and read long logs from the end.
 From the second review on, only errors, data loss, regressions, failed checks
 or unresolved findings send work back. Other suggestions go under *Next*.
 
+If a provider’s safety filter refuses work or a review, the board tries
+another eligible account immediately.
+
 ## Start
 
 You need Node 24, a running T3 Code (tested with 0.1.17), and `gh` signed in with

@@ -63,6 +63,7 @@ export function fakes(change: (c: Config) => void = () => {}) {
     touch(t);
     return t.latestRunId!;
   };
+  const configured: { id: string; instance: string; model: string }[] = [];
   const t3: T3 = {
     async snapshot(followed): Promise<Snapshot> {
       const seen = new Map([...threads].map(([id, t]) => [id, followed.has(id) ? asOf(t, askedRun({ thread: t, messages: openings.get(id) ?? [] })) : t]));
@@ -81,6 +82,9 @@ export function fakes(change: (c: Config) => void = () => {}) {
       const runId = run(thread);
       if (trouble.start === "after") throw new Error("timed out");
       return { threadId: id, runId };
+    },
+    async configure(id, account, model) {
+      configured.push({ id, instance: account.instance, model });
     },
     async send(id, message) {
       if (trouble.send === "before") throw new Error("T3 said no");
@@ -184,7 +188,7 @@ export function fakes(change: (c: Config) => void = () => {}) {
   const make = () => new Dispatcher({ t3, board, git, store, config: () => config, machine: async () => remote.machine, command: "agent-board", log: (l) => lines.push(l), stayAwake: (on) => void (awake.on = on), wake: async (command) => void woke.push(command), now: () => clock.now });
 
   const f = {
-    clock, usage, config, threads, replies, sent, started, trouble, cards, comments, problems, strays, tips, settled, refreshed, updated, remote, lines, woke, awake,
+    clock, usage, config, threads, replies, sent, started, configured, trouble, cards, comments, problems, strays, tips, settled, refreshed, updated, remote, lines, woke, awake,
     dispatcher: make(),
     /** What a crash leaves: only what was saved. */
     restart: () => void (f.dispatcher = make()),

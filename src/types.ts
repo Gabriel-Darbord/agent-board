@@ -189,6 +189,8 @@ export interface CardRecord {
   reviewThreadId: string | null;
   /** The account whose turns failed at this review, until another one has done it. */
   failedReviewer?: string | null;
+  /** Provider instances that refused this work or review, until it succeeds. */
+  refused?: string[];
   /** The run the current thread must reach before its end counts. */
   runId: string | null;
   /** Rounds of fixes asked for. */

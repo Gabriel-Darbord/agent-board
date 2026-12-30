@@ -2188,10 +2188,132 @@ test("the author's provider reviews when the week of the other one is over", asy
   }
 });
 
+const flagged = { status: "failed", errorClass: "provider_error", error: "This content was flagged" };
+
+test("a safety refusal changes the author in the same thread at once, even with one slot", async () => {
+  const f = fakes((c) => (c.maxThreads = 1));
+  f.card(1);
+  await f.tick();
+  const thread = f.titled("#1");
+  Object.assign(thread, flagged);
+  await f.tick();
+  assert.deepEqual(f.configured, [{ id: thread.id, instance: "codex-1", model: "astra" }]);
+  assert.deepEqual(f.sent.map((s) => s.thread), [thread.id]);
+  assert.equal(f.started.length, 1);
+  const r = f.records()[0]!;
+  assert.equal(r.branch, "card-1");
+  assert.equal(r.slot, "codex");
+  assert.equal(r.retryAt, null);
+  f.restart();
+  await answer(f, "#1", "card-result", DONE);
+  assert.equal(f.started[1]!.instance, "claude-1", "the refusal was for work, not review");
+});
+
+test("a safety refusal replaces a reviewer at once, without returning to accounts that refused", async () => {
+  const f = fakes((c) => (c.maxThreads = 1));
+  f.card(1, "accounts: claude");
+  await f.tick();
+  await answer(f, "#1", "card-result", DONE);
+  Object.assign(f.titled("Review"), flagged);
+  await f.tick();
+  assert.deepEqual(f.started.map((s) => s.instance), ["claude-1", "codex-1", "claude-1"]);
+  assert.deepEqual(f.settled, ["Review of #1: Card 1"]);
+  assert.equal(f.started.at(-1)!.base, TIP);
+  f.restart();
+  Object.assign([...f.threads.values()].at(-1)!, { ...flagged, error: "Request blocked by the safety filter" });
+  await f.pass(10);
+  assert.equal(f.column(1), "Needs you");
+  assert.equal(f.started.length, 3);
+  assert.equal(f.sent.length, 0);
+});
+
+test("a refused card waits through a pause or limit and keeps its model and account restrictions", async () => {
+  const f = fakes();
+  f.card(1, "accounts: claude, codex\nmodel: chosen");
+  await f.tick();
+  Object.assign(f.titled("#1"), { ...flagged, errorClass: "content_filter", error: null });
+  f.config.paused = true;
+  await f.pass(6);
+  f.config.paused = false;
+  f.usage.get("codex-1")![0]!.usedPercent = 100;
+  f.restart();
+  await f.pass(6);
+  assert.equal(f.records()[0]!.slot, null);
+  assert.equal(f.column(1), "Limited");
+  assert.equal(f.sent.length, 0);
+  f.usage.get("codex-1")![0]!.usedPercent = 0;
+  await f.tick();
+  assert.equal(f.configured[0]!.model, "chosen");
+  Object.assign(f.titled("#1"), { ...flagged, error: "Your request was flagged for potential cybersecurity risk." });
+  await f.pass(10);
+  assert.equal(f.column(1), "Needs you");
+  assert.equal(f.sent.length, 1);
+});
+
+test("the board never widens the allowed accounts or uses a review-only account after a refusal", async () => {
+  for (const pinned of [true, false]) {
+    const f = fakes();
+    if (!pinned) f.config.accounts.codex!.weeklyMax = 0;
+    f.card(1, pinned ? "accounts: claude" : "");
+    await f.tick();
+    Object.assign(f.titled("#1"), flagged);
+    await f.pass(10);
+    assert.equal(f.column(1), "Needs you");
+    assert.match(f.comments.at(-1)!.text, /No other eligible account/);
+    assert.equal(f.sent.length, 0);
+    assert.equal(f.configured.length, 0);
+  }
+});
+
+test("a refusal before a worktree exists starts another thread, and an unclear send is not repeated", async () => {
+  for (const prepared of [true, false]) {
+    const f = fakes();
+    f.card(1);
+    await f.tick();
+    const thread = f.titled("#1");
+    if (!prepared) thread.worktree = null;
+    Object.assign(thread, { ...flagged, error: "The request violates our usage policy." });
+    f.trouble.send = "after";
+    await f.tick();
+    f.restart();
+    f.trouble.send = null;
+    await f.pass(6);
+    assert.equal(f.records()[0]!.account, "codex");
+    assert.equal(f.configured.length, prepared ? 1 : 0);
+    assert.equal(f.sent.length, prepared ? 1 : 0);
+    assert.equal(f.started.length, prepared ? 1 : 2);
+    assert.equal(f.records()[0]!.threadId === thread.id, prepared);
+  }
+});
+
+test("a filter service outage follows the usual retry schedule", async () => {
+  const f = fakes();
+  f.card(1);
+  await f.tick();
+  Object.assign(f.titled("#1"), { ...flagged, error: "Safety filter service unavailable" });
+  await f.tick();
+  assert.ok(f.records()[0]!.retryAt);
+  await f.pass(5);
+  assert.equal(f.configured.length, 0);
+  assert.equal(f.sent.length, 1);
+});
+
+test("a refusal can go to a free account of the same provider when the other provider is busy", async () => {
+  const f = fakes((c) => (c.accounts.codex2 = { ...c.accounts.codex!, instance: "codex-2" }));
+  f.usage.set("codex-2", structuredClone(f.usage.get("codex-1")!));
+  f.card(1, "accounts: claude");
+  await f.tick();
+  await answer(f, "#1", "card-result", DONE);
+  f.usage.get("claude-1")![0]!.usedPercent = 100;
+  Object.assign(f.titled("Review"), flagged);
+  await f.tick();
+  assert.deepEqual(f.started.map((s) => s.instance), ["claude-1", "codex-1", "codex-2"]);
+});
+
 test("a review that fails twice in a row goes to another account, once", async () => {
   const f = fakes();
   const refuse = () => {
-    for (const t of f.threads.values()) if (t.title.startsWith("Review") && t.status === "running") Object.assign(t, { status: "failed", errorClass: "provider_error", error: "This content was flagged" });
+    for (const t of f.threads.values()) if (t.title.startsWith("Review") && t.status === "running") Object.assign(t, { status: "failed", errorClass: "provider_error", error: "Provider unavailable" });
   };
   const reviews = () => f.started.filter((s) => s.title.startsWith("Review")).map((s) => s.instance);
   f.card(1, "accounts: claude");
@@ -2248,7 +2370,7 @@ test("a review that fails leaves its provider, and comes back when the week of t
   await f.tick();
   assert.match(f.started.at(-1)!.instance, /codex/);
   for (let i = 0; i < 2; i++) {
-    Object.assign(last(), { status: "failed", errorClass: "provider_error", error: "flagged" });
+    Object.assign(last(), { status: "failed", errorClass: "provider_error", error: "Provider unavailable" });
     await f.pass(8);
   }
   assert.deepEqual(f.started.slice(2).map((s) => s.instance), ["claude-1"], "with one thread at most, too");
