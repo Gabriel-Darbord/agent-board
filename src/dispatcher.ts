@@ -108,12 +108,14 @@ export function stateOf(thread: Thread | undefined, expected: string | null): St
   }
 }
 
+const safeguards = /\bsafeguards flagged this (message|session)\b/i;
+
 /** A provider refusal is final for this account. A network or service error can clear. */
 function safetyRefusal(thread: Thread): boolean {
   const code = /\b(content_filter|content_policy_violation|safety_filter|safety_refusal|safety_policy_violation)\b/i;
   const error = thread.error ?? "";
   if (thread.errorClass === "provider_error" && /^flagged[.!]?$/i.test(error.trim())) return true;
-  return code.test(thread.errorClass ?? "") || code.test(error)
+  return code.test(thread.errorClass ?? "") || code.test(error) || safeguards.test(error)
     || /\b(content|request|prompt) (was |has been |is )?flagged\b/i.test(error)
     || /\b(blocked|refused|rejected|flagged|filtered)\b.*\b(safety|content (filters?|policy)|cybersecurity risk)\b/i.test(error)
     || /\b(safety|content) (filters?|system|policy)\b.*\b(blocked|refused|rejected|flagged|triggered)\b/i.test(error)
@@ -333,7 +335,7 @@ export class Dispatcher {
     }
     if (moved === "Ideas") {
       // Its thread is kept, so that Ready goes on with it instead of starting a second one.
-      Object.assign(r, { parked: true, away: false, slot: null, pending: null, checking: null, landing: false, close: false, column: "Ideas", placed: "Ideas" });
+      Object.assign(r, { parked: true, away: false, slot: null, pending: null, checking: null, refusalRun: null, landing: false, close: false, column: "Ideas", placed: "Ideas" });
       this.p.log(`#${r.number} was put aside`);
       return this.save();
     }
@@ -375,6 +377,12 @@ export class Dispatcher {
         return this.park(card, r, "Needs you", `T3 gave the agent \`${thread.worktree}\`, which is not a worktree of \`${r.repo}\`. Stop its thread, and check that this repository is a project of its own in T3. Ready starts the card afresh.`);
       }
     }
+    if (r.refusalRun && thread) {
+      if (thread.latestRunId !== r.refusalRun) r.refusalRun = null;
+      else if (["interrupted", "cancelled", "rolled_back", "failed"].includes(thread.status)) return this.changeAccount(card, r, thread);
+      else if (thread.status === "completed") r.refusalRun = null;
+      else return this.stopRefusal(card, r, thread);
+    }
     switch (stateOf(thread, r.runId)) {
       case "busy": {
         r.retryAt = null;
@@ -397,9 +405,16 @@ export class Dispatcher {
         this.tellOnce(r, `quiet ${r.seen}`, `Its T3 thread has shown no activity for ${TELL_QUIET / 60} hours. Look at it in T3; the card goes on by itself if the thread does.`);
         return this.show(card, r, "Needs you");
       }
-      case "asks":
-        this.tellOnce(r, `asks ${thread!.latestRunId}`, "The agent asks you something. Answer in its T3 thread; the card then goes on by itself.");
+      case "asks": {
+        const { id, inputId, latestRunId } = thread!;
+        const key = `asks ${latestRunId} ${inputId ?? ""}`;
+        if (inputId && latestRunId && r.told !== key) {
+          const question = await this.p.t3.question(id, inputId);
+          if (question && safeguards.test(question) && /switch to /i.test(question)) return this.stopRefusal(card, r, thread!);
+        }
+        this.tellOnce(r, key, "The agent asks you something. Answer in its T3 thread; the card then goes on by itself.");
         return this.show(card, r, "Needs you");
+      }
       case "limited": {
         const reset = thread!.limitResetAt ? Date.parse(thread!.limitResetAt) : 0;
         const refilled = this.isRefilled(r, thread!, this.ownerOf(r)!, this.isExhausted(r)) || (!r.failures && this.isEmptied(thread!, this.ownerOf(r)!));
@@ -433,6 +448,13 @@ export class Dispatcher {
     else Object.assign(r, { seen, quiet: 0 });
   }
 
+  /** A send while T3 waits for input would answer the question on the refusing account. */
+  private async stopRefusal(card: Card, r: CardRecord, thread: Thread): Promise<void> {
+    r.refusalRun = thread.latestRunId;
+    this.show(card, r, "Working");
+    if (!thread.stopRequested) await this.p.t3.interrupt(thread.id, r.refusalRun!, "The provider refused this turn. Another account will take over.");
+  }
+
   /** A refusal never schedules a retry on the same account, even while the others are busy. */
   private async changeAccount(card: Card, r: CardRecord, thread: Thread): Promise<void> {
     const name = this.ownerOf(r)!;
@@ -444,7 +466,7 @@ export class Dispatcher {
     if (r.role === "review") {
       if (!this.mayReview(r).length) return none();
       await this.p.t3.settle(thread);
-      Object.assign(r, { failedReviewer: name, reviewThreadId: null });
+      Object.assign(r, { failedReviewer: name, reviewThreadId: null, refusalRun: null });
       return this.show(card, r, "Working");
     }
 
@@ -465,7 +487,7 @@ export class Dispatcher {
     if (thread.worktree) await this.p.t3.configure(thread.id, accounts[next]!, model);
     else await this.p.t3.settle(thread);
     this.p.log(`#${r.number} changes its author after a safety refusal: ${name} to ${next}`);
-    Object.assign(r, { account: next, model, slot: next });
+    Object.assign(r, { account: next, model, slot: next, refusalRun: null });
     if (thread.worktree) return this.say(card, r, prompts.resumePrompt);
     r.threadId = null;
     r.pending = { kind: "start", title: thread.title, at: this.stamp() };
@@ -1400,7 +1422,7 @@ export class Dispatcher {
   /** Leaves the card to a person, and its slot to another card. */
   private park(card: Card, r: CardRecord, column: Column, comment: string | null): void {
     const runId = this.snapshot.threads.get(this.threadOf(r) ?? "")?.latestRunId ?? null;
-    Object.assign(r, { parked: true, away: false, slot: null, pending: null, checking: null, landing: false, held: null, retryAt: null, runId });
+    Object.assign(r, { parked: true, away: false, slot: null, pending: null, checking: null, refusalRun: null, landing: false, held: null, retryAt: null, runId });
     if (comment) this.tell(r, comment);
     this.show(card, r, column);
   }

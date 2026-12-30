@@ -17,6 +17,8 @@ export interface T3 {
   refreshUsage(instance: string): Promise<void>;
   /** Without a branch, the thread works in the folder itself. */
   start(o: { repo: string; title: string; message: string; branch?: { name: string; from: string }; account: AccountConfig; model: string }): Promise<{ threadId: string; runId: string | null }>;
+  /** The question of the pending input request, if it is still open. */
+  question(threadId: string, inputId: string): Promise<string | null>;
   /** Keep the thread, its history and its worktree when another account takes over. */
   configure(threadId: string, account: AccountConfig, model: string): Promise<void>;
   send(threadId: string, message: string): Promise<{ runId: string | null }>;
@@ -37,6 +39,7 @@ const text = (v: unknown): string | null => (typeof v === "string" ? v : null);
 export const ordinal = (runId: string | null) => Number(/:ordinal:(\d+)$/.exec(runId ?? "")?.[1] ?? 0);
 
 export function readThread(shell: Json): Thread {
+  const request = shell.pendingRuntimeRequest as Json | undefined;
   const background = (Array.isArray(shell.pendingBackgroundTasks) ? shell.pendingBackgroundTasks : []) as Json[];
   // T3's own rule (`backgroundWorkHoldsCompletion`): a command left running is as often a server as a wait.
   const held = background.filter((t) => t.awaited === true || t.kind === "subagent" || t.kind === "background_task");
@@ -48,6 +51,7 @@ export function readThread(shell: Json): Thread {
     errorClass: text(shell.lastErrorClass),
     error: text(shell.lastError),
     limitResetAt: text(shell.usageLimitResetAt),
+    inputId: request?.kind === "user_input" && !request.userOnly && request.blocking !== false ? text(request.id) : null,
     asks: shell.pendingRuntimeRequest != null || held.some((t) => t.needsUserAction === true),
     waits: held.length > 0 || shell.blockedOnThreadWait === true,
     stopRequested: shell.latestRunStopRequested === true,
@@ -55,6 +59,16 @@ export function readThread(shell: Json): Thread {
     createdAt: text(shell.createdAt) ?? "",
     updatedAt: text(shell.updatedAt) ?? "",
   };
+}
+
+/** The shell gives only an id. Ignore earlier questions and requests answered since that snapshot. */
+export function pendingQuestion(projection: Json, inputId: string): string | null {
+  const requests = (projection.runtimeRequests ?? []) as Json[];
+  if (!requests.some((r) => r.id === inputId && r.kind === "user_input" && r.status === "pending")) return null;
+  const items = (projection.turnItems ?? []) as Json[];
+  const item = items.find((i) => i.type === "user_input_request" && i.requestId === inputId);
+  const questions = item?.questions as Json[] | undefined;
+  return questions?.length === 1 ? text(questions[0]!.question) : null;
 }
 
 /** What `t3 thread show` says of a thread. */
@@ -194,6 +208,13 @@ export class CliT3 implements T3 {
       const shells = (shell.threads ?? []) as Json[];
       return { usage: readUsage(config), threads: new Map(shells.map((s) => [String(s.id), readThread(s)])) };
     });
+  }
+
+  async question(threadId: string, inputId: string) {
+    const payload = { threadId, fields: ["runtimeRequests", "turnItems"] };
+    const projection = await this.session("orchestration:read", (origin, token) =>
+      call(origin, token, "orchestration.getThreadProjection", payload, (m) => m._tag === "Exit" ? succeeded(m.exit) : undefined));
+    return pendingQuestion(projection, inputId);
   }
 
   async refreshUsage(instanceId: string) {

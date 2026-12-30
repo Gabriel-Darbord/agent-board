@@ -63,6 +63,7 @@ export function fakes(change: (c: Config) => void = () => {}) {
     touch(t);
     return t.latestRunId!;
   };
+  const questions = new Map<string, string>();
   const configured: { id: string; instance: string; model: string }[] = [];
   const t3: T3 = {
     async snapshot(followed): Promise<Snapshot> {
@@ -83,6 +84,7 @@ export function fakes(change: (c: Config) => void = () => {}) {
       if (trouble.start === "after") throw new Error("timed out");
       return { threadId: id, runId };
     },
+    async question(_id, inputId) { return questions.get(inputId) ?? null; },
     async configure(id, account, model) {
       configured.push({ id, instance: account.instance, model });
     },
@@ -99,9 +101,9 @@ export function fakes(change: (c: Config) => void = () => {}) {
     },
     async interrupt(id, runId) {
       const t = threads.get(id)!;
-      if (t.status !== "running" || t.latestRunId !== runId) throw new Error("nothing to interrupt");
+      if (!["running", "waiting"].includes(t.status) || t.latestRunId !== runId) throw new Error("nothing to interrupt");
       if (trouble.interrupt === "before") throw new Error("T3 said no");
-      Object.assign(t, { status: "interrupted", stopRequested: true });
+      Object.assign(t, { status: "interrupted", stopRequested: true, asks: false, inputId: null });
       if (trouble.interrupt === "after") throw new Error("timed out");
     },
     async settle({ id }) {
@@ -188,7 +190,7 @@ export function fakes(change: (c: Config) => void = () => {}) {
   const make = () => new Dispatcher({ t3, board, git, store, config: () => config, machine: async () => remote.machine, command: "agent-board", log: (l) => lines.push(l), stayAwake: (on) => void (awake.on = on), wake: async (command) => void woke.push(command), now: () => clock.now });
 
   const f = {
-    clock, usage, config, threads, replies, sent, started, configured, trouble, cards, comments, problems, strays, tips, settled, refreshed, updated, remote, lines, woke, awake,
+    clock, usage, config, threads, replies, sent, started, configured, questions, trouble, cards, comments, problems, strays, tips, settled, refreshed, updated, remote, lines, woke, awake,
     dispatcher: make(),
     /** What a crash leaves: only what was saved. */
     restart: () => void (f.dispatcher = make()),

@@ -114,6 +114,8 @@ export interface Thread {
   limitResetAt: string | null;
   /** The agent asks a person something: a question or an approval. */
   asks: boolean;
+  /** A blocking user input question, excluding approvals and private requests. */
+  inputId?: string | null;
   /** Background work or other threads that will wake the agent. */
   waits: boolean;
   /** A person stopped the latest run. */
@@ -195,6 +197,8 @@ export interface CardRecord {
   failedReviewer?: string | null;
   /** Provider instances that refused this work or review, until it succeeds. */
   refused?: string[];
+  /** The run being stopped because the provider offered to switch models. */
+  refusalRun?: string | null;
   /** The run the current thread must reach before its end counts. */
   runId: string | null;
   /** A reviewer has given a verdict, even if nobody asked for fixes. */

@@ -2268,6 +2268,56 @@ test("the author's provider reviews when the week of the other one is over", asy
 
 const flagged = { status: "failed", errorClass: "provider_error", error: "This content was flagged" };
 
+test("safeguards that flag a message switch accounts on the first failure", async () => {
+  for (const error of ["This model's safeguards flagged this message.", "Claude's safeguards flagged this message and stopped the reply"]) {
+    const f = fakes();
+    f.card(1);
+    await f.tick();
+    Object.assign(f.titled("#1"), { ...flagged, error });
+    await f.tick();
+    assert.equal(f.configured[0]?.instance, "codex-1");
+    assert.equal(f.records()[0]!.retryAt, null);
+  }
+});
+
+test("a safeguards question stops the run before changing the author or reviewer", async () => {
+  for (const review of [false, true]) {
+    const f = fakes();
+    f.card(1);
+    await f.tick();
+    if (review) await answer(f, "#1", "card-result", DONE);
+    const t = f.titled(review ? "Review" : "#1");
+    Object.assign(t, { status: "waiting", asks: true, inputId: "q" });
+    f.questions.set("q", "Opus 5.6's safeguards flagged this session. Switch to Opus 5.5 and keep going whenever this happens?");
+    await f.tick();
+    assert.equal(t.status, "interrupted");
+    assert.equal(f.sent.length, 0, "the board never answers the provider's question");
+    f.restart();
+    await f.tick();
+    assert.equal(f.column(1), "Working");
+    if (review) {
+      assert.equal(f.started.at(-1)!.instance, "claude-1");
+      assert.deepEqual(f.settled, [t.title]);
+    } else {
+      assert.equal(f.configured[0]?.instance, "codex-1");
+      assert.equal(f.sent[0]!.thread, t.id);
+    }
+  }
+});
+
+test("ordinary questions about filters still go to the person", async () => {
+  const f = fakes();
+  f.card(1);
+  await f.tick();
+  const t = f.titled("#1");
+  Object.assign(t, { status: "waiting", asks: true, inputId: "q" });
+  f.questions.set("q", "How should we display a request blocked by a safety filter?");
+  await f.pass(3);
+  assert.equal(f.column(1), "Needs you");
+  assert.equal(t.status, "waiting");
+  assert.equal(f.configured.length, 0);
+});
+
 test("a safety refusal changes the author in the same thread at once, even with one slot", async () => {
   const f = fakes((c) => (c.maxThreads = 1));
   f.card(1);

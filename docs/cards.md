@@ -76,8 +76,11 @@ They still read the whole diff before running code from other people.
    draft pull request and reports after pushing. The dispatcher waits for the
    checks on that commit without holding a slot. Run `agent-board status` to
    see the commit. Success starts review without another turn for the author.
-   Failure sends the names of the failed workflows to the author. A missing
-   pull request or workflows that never start also go back to the author.
+   Failure sends the names of the failed workflows to the author. The author
+   can try up to `reviewRounds` fixes before each review. An unreadable report
+   does not use a fix. When the base branch moves, the dispatcher asks for
+   a rebase before waiting for workflows that a conflict could prevent.
+   A missing pull request or workflows that never start also go back to the author.
 2. Another provider reviews it, in a worktree of its own. When that provider has
    no room left or no free slot, another session of the author's provider does it
    instead. A later round waits 15 minutes for the reviewer that knows the work.
@@ -126,7 +129,11 @@ minutes: it has T3 Code read the usage of each account again every ten minutes,
 and that of an account at a limit every two.
 
 When T3 reports that a provider’s safety filter refused work or a review, the
-dispatcher looks for another account at once. It prefers a different provider.
+dispatcher looks for another account at once. If the provider asks to switch
+models after a refusal, the dispatcher stops that run and waits for T3 to
+confirm the stop. It leaves other questions for you.
+The dispatcher keeps spare accounts for when no other eligible author has
+room. Among eligible accounts it prefers a different provider.
 The new author keeps the thread and worktree if T3 made one. A new reviewer
 starts in a fresh thread at the same commit. The card’s `accounts` and `model`
 still apply to the author. If all alternatives are busy, the card waits without
