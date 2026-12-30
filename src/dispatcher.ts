@@ -110,12 +110,13 @@ export function stateOf(thread: Thread | undefined, expected: string | null): St
 
 /** A provider refusal is final for this account. A network or service error can clear. */
 function safetyRefusal(thread: Thread): boolean {
-  const code = /\b(content_filter|content_policy_violation|safety_filter|safety_refusal)\b/i;
+  const code = /\b(content_filter|content_policy_violation|safety_filter|safety_refusal|safety_policy_violation)\b/i;
   const error = thread.error ?? "";
+  if (thread.errorClass === "provider_error" && /^flagged[.!]?$/i.test(error.trim())) return true;
   return code.test(thread.errorClass ?? "") || code.test(error)
     || /\b(content|request|prompt) (was |has been |is )?flagged\b/i.test(error)
-    || /\b(blocked|refused|rejected|flagged|filtered)\b.*\b(safety|content (filter|policy)|cybersecurity risk)\b/i.test(error)
-    || /\b(safety|content) (filter|system|policy)\b.*\b(blocked|refused|rejected|flagged|triggered)\b/i.test(error)
+    || /\b(blocked|refused|rejected|flagged|filtered)\b.*\b(safety|content (filters?|policy)|cybersecurity risk)\b/i.test(error)
+    || /\b(safety|content) (filters?|system|policy)\b.*\b(blocked|refused|rejected|flagged|triggered)\b/i.test(error)
     || /\bviolat(es?|ed|ing) (our |the )?(usage|content|safety) polic(y|ies)\b/i.test(error);
 }
 

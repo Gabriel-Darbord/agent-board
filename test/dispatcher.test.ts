@@ -2305,7 +2305,7 @@ test("a refusal can go to a free account of the same provider when the other pro
   await f.tick();
   await answer(f, "#1", "card-result", DONE);
   f.usage.get("claude-1")![0]!.usedPercent = 100;
-  Object.assign(f.titled("Review"), flagged);
+  Object.assign(f.titled("Review"), { ...flagged, error: "flagged" });
   await f.tick();
   assert.deepEqual(f.started.map((s) => s.instance), ["claude-1", "codex-1", "codex-2"]);
 });
