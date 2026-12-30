@@ -1846,6 +1846,30 @@ test("a card merged by a person has its threads put away, but not one that still
   assert.deepEqual(f.settled, ["#1 Card 1"]);
 });
 
+test("the threads of a card that waits for its merge are put away once, and one that a person writes in stays in sight", async () => {
+  const f = await sent();
+  await f.pass(3);
+  assert.equal(f.column(1), "To merge");
+  assert.deepEqual(f.settled, ["#1 Card 1", "Review of #1: Card 1"]);
+  f.write(f.titled("#1"));
+  await f.pass(3);
+  f.titled("#1").status = "completed";
+  await f.pass(3);
+  assert.equal(f.settled.length, 2);
+});
+
+test("a card put aside keeps its thread in sight until its agent is done", async () => {
+  const f = fakes();
+  f.card(1);
+  await f.tick();
+  f.cards[0]!.column = "Ideas";
+  await f.pass(3);
+  assert.deepEqual(f.settled, []);
+  f.finish(f.titled("#1"), "card-result", DONE);
+  await f.pass(3);
+  assert.deepEqual(f.settled, ["#1 Card 1"]);
+});
+
 test("the rules of the board reach the author and the reviewer", async () => {
   const f = fakes((c) => (c.rules = "Write a README."));
   f.card(1);

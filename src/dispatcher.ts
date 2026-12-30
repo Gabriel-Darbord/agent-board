@@ -291,13 +291,14 @@ export class Dispatcher {
     }
     if (moved === "Ideas") {
       // Its thread is kept, so that Ready goes on with it instead of starting a second one.
-      Object.assign(r, { parked: true, slot: null, pending: null, landing: false, close: false, column: "Ideas", placed: "Ideas" });
+      Object.assign(r, { parked: true, away: false, slot: null, pending: null, landing: false, close: false, column: "Ideas", placed: "Ideas" });
       this.p.log(`#${r.number} was put aside`);
       return this.save();
     }
     if (r.parked) {
       if (moved && !isGo(moved, r)) Object.assign(r, { column: moved, placed: moved });
       const answered = r.column === "Needs you" && ordinal(this.snapshot.threads.get(this.threadOf(r) ?? "")?.latestRunId ?? null) > ordinal(r.runId);
+      if (!answered && ["To merge", "Ideas"].includes(r.column) && card.column === r.column) await this.putAway(r);
       // Its maintainers can merge it while a question waits for a person.
       const waits = r.column === "To merge" || (r.column === "Needs you" && r.role === "work" && !!r.pull);
       if (!answered) return waits && card.column === r.column ? this.mergedByPerson(card, r) : this.save();
@@ -1250,7 +1251,7 @@ export class Dispatcher {
   /** Leaves the card to a person, and its slot to another card. */
   private park(card: Card, r: CardRecord, column: Column, comment: string | null): void {
     const runId = this.snapshot.threads.get(this.threadOf(r) ?? "")?.latestRunId ?? null;
-    Object.assign(r, { parked: true, slot: null, pending: null, landing: false, held: null, retryAt: null, runId });
+    Object.assign(r, { parked: true, away: false, slot: null, pending: null, landing: false, held: null, retryAt: null, runId });
     if (comment) this.tell(r, comment);
     this.show(card, r, column);
   }
@@ -1304,6 +1305,15 @@ export class Dispatcher {
       if (!thread || stateOf(thread, null) === "busy") continue;
       await this.p.t3.settle(thread).catch((error: Error) => this.p.log(`#${r.number}: ${error.message}`));
     }
+  }
+
+  /** While a card waits for others, its threads leave the list of the active ones. The next message brings one back. */
+  private async putAway(r: CardRecord): Promise<void> {
+    const states = [r.threadId, r.reviewThreadId].map((id) => stateOf(this.snapshot.threads.get(id ?? ""), null));
+    if (r.away || states.some((s) => s === "busy" || s === "asks")) return;
+    r.away = true;
+    this.save();
+    await this.settle(r);
   }
 
   private drop(r: CardRecord, why: string): void {
