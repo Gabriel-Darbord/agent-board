@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { cardStatus } from "../src/dispatcher.ts";
 import type { Column } from "../src/types.ts";
 import { at, CHANGES, DONE, fakes, PASS, RESET } from "./fakes.ts";
 
@@ -260,6 +261,7 @@ test("a second review goes to another account when the first reviewer is at a li
   f.config.paused = false;
   await f.tick();
   assert.deepEqual(f.started.slice(2).map((s) => [s.title, s.instance]), [["Review of #1: Card 1", "claude-1"]]);
+  assert.match(f.started[2]!.message, /From the second review on/);
   assert.match(f.started[2]!.message, /breaks on empty[^]*The author answered:\s+Did it/);
   assert.ok(f.settled.includes("Review of #1: Card 1"));
   f.clock.now = at(RESET);
@@ -1058,8 +1060,171 @@ async function answer(f: ReturnType<typeof fakes>, title: string, block: string,
 }
 const TIP = "tip of card-1";
 
+test("authors and reviewers read in parts, including when the card itself reviews a pull request", async () => {
+  for (const spec of ["", "review: 12"]) {
+    const f = fakes();
+    f.card(1, spec);
+    await f.tick();
+    await answer(f, "#1", "card-result", DONE);
+    assert.equal(f.started.length, 2);
+    for (const { message } of f.started) {
+      assert.match(message, /Search first, then read the relevant part/);
+      assert.match(message, /Send long logs to a file and read the end/);
+      if (spec) assert.match(message, /Read the whole diff before you run/);
+    }
+  }
+});
+
+test("the board waits for the reported commit without holding a slot or waking its author on success", async () => {
+  const f = fakes((c) => (c.maxThreads = 1));
+  f.remote.owner = "o";
+  f.remote.checks = "none";
+  f.card(1);
+  await f.tick();
+  assert.match(f.started[0]!.message, /Do not watch the pull request or wait for CI/);
+  await answer(f, "#1", "card-result", DONE);
+  assert.match(cardStatus(f.records()[0]!), /waits for checks on tip of car$/);
+  assert.equal(f.records()[0]!.slot, null);
+  f.restart();
+  f.remote.checks = "running";
+  await f.pass(12);
+  assert.equal(f.started.length, 1);
+  assert.equal(f.sent.length, 0);
+  f.remote.checks = "passed";
+  await f.tick();
+  assert.equal(f.started[1]!.base, TIP);
+  assert.match(f.started[1]!.message, /npm test → 3 pass/);
+  await answer(f, "Review", "card-review", PASS);
+  assert.match(cardStatus(f.records()[0]!), /waits for checks/);
+  await f.pass(3);
+  assert.equal(f.sent.length, 0);
+  assert.equal(f.column(1), "Done");
+});
+
+test("a failed check goes to the author once before review and preserves the earlier report", async () => {
+  const f = fakes();
+  f.remote.owner = "o";
+  f.remote.checks = "running";
+  f.card(1);
+  await f.tick();
+  await answer(f, "#1", "card-result", { ...DONE, notes: "First report", next: ["Add a guide."] });
+  f.remote.checks = { failed: ["Linux", "Windows"] };
+  await f.pass(3);
+  assert.equal(f.started.length, 1);
+  assert.equal(f.sent.length, 1);
+  assert.equal(f.sent[0]!.thread, f.titled("#1").id);
+  assert.match(f.sent[0]!.message, /Linux, Windows/);
+  assert.match(f.comments.at(-1)!.text, /Next:\n- Add a guide/);
+  assert.doesNotMatch(f.sent[0]!.message, /passed its review|Wait for the result/);
+  f.remote.checks = "passed";
+  f.tips.set("card-1", "fixed");
+  await answer(f, "#1", "card-result", DONE);
+  assert.equal(f.started[1]!.base, "fixed");
+  assert.match(f.started[1]!.message, /First report/);
+  assert.equal(f.records()[0]!.rounds, 0);
+});
+
+test("red checks before review have their own budget, even after an unreadable answer", async () => {
+  const f = fakes((c) => (c.reviewRounds = 5));
+  f.remote.owner = "o";
+  f.card(1);
+  await f.tick();
+  await answer(f, "#1", "card-result", {});
+  for (let n = 1; n <= 5; n++) {
+    f.remote.checks = { failed: [`job${n}`] };
+    f.tips.set("card-1", `fix${n}`);
+    await answer(f, "#1", "card-result", DONE);
+    assert.equal(f.column(1), "Working");
+    assert.match(f.sent.at(-1)!.message, new RegExp(`job${n}`));
+    f.restart();
+  }
+  assert.equal(f.records()[0]!.badAnswers, 0);
+  assert.equal(f.records()[0]!.rounds, 0);
+  f.remote.checks = { failed: ["last"] };
+  await answer(f, "#1", "card-result", DONE);
+  assert.equal(f.column(1), "Needs you");
+  assert.match(f.comments.at(-1)!.text, /still fail after 5 rounds of fixes: last/);
+  assert.doesNotMatch(f.comments.at(-1)!.text, /did not finish|Read their logs/);
+});
+
+for (const checks of ["passed", "running"] as const) {
+  test(`a behind branch with checks ${checks} waits until after review to rebase`, async () => {
+    const f = fakes();
+    Object.assign(f.remote, { owner: "o", at: "behind", checks });
+    f.card(1);
+    await f.tick();
+    await answer(f, "#1", "card-result", DONE);
+    assert.equal(f.sent.length, 0);
+    if (checks === "running") {
+      f.restart();
+      await f.pass(12);
+      assert.equal(f.started.length, 1);
+      assert.equal(f.records()[0]!.slot, null);
+      f.remote.checks = "passed";
+      await f.tick();
+    }
+    assert.equal(f.started[1]!.base, TIP);
+    assert.equal(f.sent.length, 0);
+    await answer(f, "Review", "card-review", PASS);
+    await f.tick();
+    assert.equal(f.sent.length, 1);
+    assert.match(f.sent[0]!.message, /rebase/);
+  });
+}
+
+test("a behind branch with no workflows gets a rebase before its first review", async () => {
+  const f = fakes();
+  Object.assign(f.remote, { owner: "o", at: "behind", checks: "none" });
+  f.card(1);
+  await f.tick();
+  for (let i = 0; i < 4; i++) {
+    f.tips.set("card-1", `tip${i}`);
+    await answer(f, "#1", "card-result", DONE);
+    assert.match(f.sent.at(-1)?.message ?? "", /rebase/);
+    assert.doesNotMatch(f.sent.at(-1)!.message, /passed its review|no open pull request/);
+  }
+  Object.assign(f.remote, { at: "ready", checks: "passed" });
+  f.tips.set("card-1", "rebased");
+  await answer(f, "#1", "card-result", DONE);
+  assert.equal(f.started[1]!.base, "rebased");
+  assert.doesNotMatch(f.started[1]!.message, /From the second review on/);
+});
+
+test("a new turn while checks run supersedes the saved report", async () => {
+  const f = fakes();
+  f.remote.owner = "o";
+  f.remote.checks = "running";
+  f.card(1);
+  await f.tick();
+  await answer(f, "#1", "card-result", { ...DONE, summary: "Old report" });
+  f.write(f.titled("#1"));
+  f.remote.checks = "passed";
+  await f.tick();
+  assert.equal(f.started.length, 1);
+  assert.equal(f.records()[0]!.slot, "claude");
+  f.tips.set("card-1", "second");
+  await answer(f, "#1", "card-result", { ...DONE, summary: "New report" });
+  assert.equal(f.started[1]!.base, "second");
+  assert.match(f.started[1]!.message, /New report/);
+  assert.doesNotMatch(f.started[1]!.message, /Old report/);
+});
+
+test("missing workflows or a missing pull request go back to the author before review", async () => {
+  for (const change of [{ checks: "none" }, { pull: null }] as const) {
+    const f = fakes();
+    Object.assign(f.remote, { owner: "o", ...change });
+    f.card(1);
+    await f.tick();
+    await answer(f, "#1", "card-result", DONE);
+    await f.pass(12);
+    assert.equal(f.started.length, 1);
+    assert.match(f.sent[0]!.message, /open a draft pull request/);
+  }
+});
+
 test("reviewed work lands by itself in the owner's repositories, and its threads are put away", async () => {
-  const f = await reviewed((f) => (f.remote.checks = "running"));
+  const f = await reviewed();
+  f.remote.checks = "running";
   assert.match(f.started[0]!.message, /never push to the default branch/);
   await f.pass(5);
   assert.deepEqual(f.remote.merged, [], "not before its checks passed");
@@ -1102,11 +1267,14 @@ test("work whose checks fail once it landed is fixed, and the fix is reviewed", 
 });
 
 test("workflows that keep failing end with a person", async () => {
-  const f = await reviewed((f) => (f.remote.checks = { failed: ["test"] }));
-  for (let n = 0; n < 4; n++) {
+  const f = await reviewed();
+  f.remote.checks = { failed: ["test"] };
+  for (let n = 0; n < 2; n++) {
     await f.pass(3);
     f.tips.set("card-1", `fix ${n}`);
+    f.remote.checks = "passed";
     await answer(f, "#1", "card-result", DONE);
+    f.remote.checks = { failed: ["test"] };
     await answer(f, "Review", "card-review", PASS);
   }
   await f.pass(3);
@@ -1116,7 +1284,8 @@ test("workflows that keep failing end with a person", async () => {
 });
 
 test("a rebase that changes nothing in the work needs no second review", async () => {
-  const f = await reviewed((f) => (f.remote.at = "behind"));
+  const f = await reviewed();
+  f.remote.at = "behind";
   await f.pass(2);
   assert.match(f.sent.at(-1)!.message, /rebase/);
   f.tips.set("card-1", "rebased");
@@ -1129,7 +1298,8 @@ test("a rebase that changes nothing in the work needs no second review", async (
 });
 
 test("a commit made after the review does not land with it", async () => {
-  const f = await reviewed((f) => (f.remote.checks = "running"));
+  const f = await reviewed();
+  f.remote.checks = "running";
   f.tips.set("card-1", "more");
   f.remote.checks = "passed";
   await f.pass(4);
@@ -1142,7 +1312,8 @@ test("a landing goes on without its author's thread, and stops when a person wri
   gone.threads.delete(gone.titled("#1").id);
   await gone.pass(5);
   assert.equal(gone.column(1), "Done");
-  const f = await reviewed((f) => (f.remote.checks = "running"));
+  const f = await reviewed();
+  f.remote.checks = "running";
   f.resume(f.titled("#1"));
   f.remote.checks = "passed";
   await f.pass(3);
@@ -1154,7 +1325,8 @@ test("a landing goes on without its author's thread, and stops when a person wri
 });
 
 test("a default branch that moves often does not count against the author", async () => {
-  const f = await reviewed((f) => Object.assign(f.remote, { at: "behind", same: true }));
+  const f = await reviewed();
+  Object.assign(f.remote, { at: "behind", same: true });
   for (let n = 0; n < 6; n++) {
     await f.pass(2);
     f.tips.set("card-1", `rebased ${n}`);
@@ -1211,7 +1383,6 @@ test("a repository that `lands` no longer names is not merged any more, and its 
   const f = await reviewed((f) => {
     f.remote.owner = "Our-Team";
     f.config.lands = ["our-team/repo"];
-    f.remote.checks = "running";
   });
   assert.equal(f.column(1), "Working");
   f.config.lands = ["our-team/other"];
@@ -1232,18 +1403,41 @@ test("with `sends` at true, work goes to any owner on GitHub, and stays here wit
   }
 });
 
-test("from the third review on, only what users would meet is a finding, also for a new reviewer", async () => {
-  const f = fakes((c) => (c.reviewRounds = 5));
-  f.card(1);
-  await f.tick();
-  const asked = () => [...f.started, ...f.sent].filter((m) => /card-review/.test(m.message)).map((m) => /with ordinary input/.test(m.message));
-  for (let i = 0; i < 2; i++) {
+test("the second review is limited after a pass, even after Ready or a changed rebase", async () => {
+  for (const ready of [true, false]) {
+    const f = await reviewed((f) => { if (ready) f.remote.owner = null; });
+    if (ready) f.cards[0]!.column = "Ready";
+    else f.remote.at = "behind";
+    await f.pass(3);
+    f.restart();
+    f.remote.at = "ready";
+    f.tips.set("card-1", "different");
     await answer(f, "#1", "card-result", DONE);
-    await answer(f, "Review", "card-review", CHANGES);
+    assert.equal(f.records()[0]!.rounds, 0);
+    assert.match(f.sent.at(-1)!.message, /From the second review on/);
   }
-  assert.deepEqual(asked(), [false, false]);
-  await answer(f, "#1", "card-result", DONE);
-  assert.deepEqual(asked(), [false, false, true]);
+});
+
+test("from the second review, suggestions go on the card without another round", async () => {
+  for (const spec of ["", "review: 12"]) {
+    const f = fakes((c) => (c.reviewRounds = 5));
+    f.card(1, spec);
+    await f.tick();
+    await answer(f, "#1", "card-result", DONE);
+    assert.doesNotMatch(f.started[1]!.message, /From the second review on/);
+    await answer(f, "Review", "card-review", { ...CHANGES, next: ["Add examples."] });
+    assert.match(f.comments.at(-1)!.text, /Next:\n- Add examples/);
+    assert.doesNotMatch(f.sent.at(-1)!.message, /Add examples/);
+    await answer(f, "#1", "card-result", DONE);
+    const prompt = f.sent.at(-1)!.message;
+    assert.match(prompt, /only for a wrong result, lost data, a regression, a failed check or an earlier finding still open/);
+    assert.match(prompt, /"next", outside "findings"/);
+    if (spec) assert.match(prompt, /wrong verdict/);
+    await answer(f, "Review", "card-review", { ...PASS, next: ["Measure speed."] });
+    assert.match(f.comments.at(-1)!.text, /Next:\n- Measure speed/);
+    assert.equal(f.records()[0]!.rounds, 1);
+    assert.equal(f.column(1), spec ? "Working" : "To merge");
+  }
 });
 
 test("work that changed while it was sent is reviewed again, and sent again", async () => {
@@ -1716,9 +1910,10 @@ test("a merge that took effect without saying so is not made twice", async () =>
 
 test("a branch without checks, or without its pull request, is not merged", async () => {
   for (const change of [{ checks: "none" }, { pull: null }] as const) {
-    const f = await reviewed((f) => Object.assign(f.remote, change));
+    const f = await reviewed();
+    Object.assign(f.remote, change);
     await f.pass(12);
-    assert.match(f.sent.at(-1)!.message, /no open pull request brings/);
+    assert.match(f.sent.at(-1)!.message, /no open pull request that brings/);
     assert.deepEqual(f.remote.merged, []);
     Object.assign(f.remote, { checks: "passed", pull: 7 });
     await answer(f, "#1", "card-result", DONE);
@@ -1783,12 +1978,16 @@ test("newer work after a merge is not wiped, and its reviewer is told where it s
   assert.match(f.sent.at(-1)!.message, /rebase --onto/);
   f.remote.stale = false;
   await answer(f, "#1", "card-result", DONE);
+  f.restart();
+  f.remote.checks = "passed";
+  await f.tick();
   assert.match(f.sent.at(-1)!.message, /git diff base of part 2\.\.\.HEAD/);
   assert.deepEqual(f.remote.merged, [TIP]);
 });
 
 test("a person who writes as the work is merged goes on after the merge", async () => {
-  const f = await reviewed((f) => (f.remote.checks = "running"));
+  const f = await reviewed();
+  f.remote.checks = "running";
   f.remote.merged.push(TIP);
   f.resume(f.titled("#1"));
   f.tips.set("card-1", "also X");
@@ -2092,10 +2291,198 @@ test("the author's provider reviews when the week of the other one is over", asy
   }
 });
 
+const flagged = { status: "failed", errorClass: "provider_error", error: "This content was flagged" };
+
+test("safeguards that flag a message switch accounts on the first failure", async () => {
+  for (const error of ["This model's safeguards flagged this message.", "Claude's safeguards flagged this message and stopped the reply"]) {
+    const f = fakes();
+    f.card(1);
+    await f.tick();
+    Object.assign(f.titled("#1"), { ...flagged, error });
+    await f.tick();
+    assert.equal(f.configured[0]?.instance, "codex-1");
+    assert.equal(f.records()[0]!.retryAt, null);
+  }
+});
+
+test("a safeguards question stops the run before changing the author or reviewer", async () => {
+  for (const review of [false, true]) {
+    const f = fakes();
+    f.card(1);
+    await f.tick();
+    if (review) await answer(f, "#1", "card-result", DONE);
+    const t = f.titled(review ? "Review" : "#1");
+    Object.assign(t, { status: "waiting", asks: true, inputId: "q" });
+    f.questions.set("q", "Opus 5.6's safeguards flagged this session. Switch to Opus 5.5 and keep going whenever this happens?");
+    await f.tick();
+    assert.equal(t.status, "interrupted");
+    assert.equal(f.sent.length, 0, "the board never answers the provider's question");
+    f.restart();
+    await f.tick();
+    assert.equal(f.column(1), "Working");
+    if (review) {
+      assert.equal(f.started.at(-1)!.instance, "claude-1");
+      assert.deepEqual(f.settled, [t.title]);
+    } else {
+      assert.equal(f.configured[0]?.instance, "codex-1");
+      assert.equal(f.sent[0]!.thread, t.id);
+    }
+  }
+});
+
+test("ordinary questions about filters still go to the person", async () => {
+  const f = fakes();
+  f.card(1);
+  await f.tick();
+  const t = f.titled("#1");
+  Object.assign(t, { status: "waiting", asks: true, inputId: "q" });
+  f.questions.set("q", "How should we display a request blocked by a safety filter?");
+  await f.pass(3);
+  assert.equal(f.column(1), "Needs you");
+  assert.equal(t.status, "waiting");
+  assert.equal(f.configured.length, 0);
+});
+
+test("a safety refusal changes the author in the same thread at once, even with one slot", async () => {
+  const f = fakes((c) => (c.maxThreads = 1));
+  f.card(1);
+  await f.tick();
+  const thread = f.titled("#1");
+  Object.assign(thread, flagged);
+  await f.tick();
+  assert.deepEqual(f.configured, [{ id: thread.id, instance: "codex-1", model: "astra" }]);
+  assert.deepEqual(f.sent.map((s) => s.thread), [thread.id]);
+  assert.equal(f.started.length, 1);
+  const r = f.records()[0]!;
+  assert.equal(r.branch, "card-1");
+  assert.equal(r.slot, "codex");
+  assert.equal(r.retryAt, null);
+  f.restart();
+  await answer(f, "#1", "card-result", DONE);
+  assert.equal(f.started[1]!.instance, "claude-1", "the refusal was for work, not review");
+});
+
+test("a safety refusal replaces a reviewer at once, without returning to accounts that refused", async () => {
+  const f = fakes((c) => (c.maxThreads = 1));
+  f.card(1, "accounts: claude");
+  await f.tick();
+  await answer(f, "#1", "card-result", DONE);
+  Object.assign(f.titled("Review"), flagged);
+  await f.tick();
+  assert.deepEqual(f.started.map((s) => s.instance), ["claude-1", "codex-1", "claude-1"]);
+  assert.deepEqual(f.settled, ["Review of #1: Card 1"]);
+  assert.equal(f.started.at(-1)!.base, TIP);
+  f.restart();
+  Object.assign([...f.threads.values()].at(-1)!, { ...flagged, error: "Request blocked by the safety filter" });
+  await f.pass(10);
+  assert.equal(f.column(1), "Needs you");
+  assert.equal(f.started.length, 3);
+  assert.equal(f.sent.length, 0);
+});
+
+test("a refused card waits through a pause or limit and keeps its model and account restrictions", async () => {
+  const f = fakes();
+  f.card(1, "accounts: claude, codex\nmodel: chosen");
+  await f.tick();
+  Object.assign(f.titled("#1"), { ...flagged, errorClass: "content_filter", error: null });
+  f.config.paused = true;
+  await f.pass(6);
+  f.config.paused = false;
+  f.usage.get("codex-1")![0]!.usedPercent = 100;
+  f.restart();
+  await f.pass(6);
+  assert.equal(f.records()[0]!.slot, null);
+  assert.equal(f.column(1), "Limited");
+  assert.equal(f.sent.length, 0);
+  f.usage.get("codex-1")![0]!.usedPercent = 0;
+  await f.tick();
+  assert.equal(f.configured[0]!.model, "chosen");
+  Object.assign(f.titled("#1"), { ...flagged, error: "Your request was flagged for potential cybersecurity risk." });
+  await f.pass(10);
+  assert.equal(f.column(1), "Needs you");
+  assert.equal(f.sent.length, 1);
+});
+
+test("the board never widens the allowed accounts or uses a review-only account after a refusal", async () => {
+  for (const pinned of [true, false]) {
+    const f = fakes();
+    if (!pinned) f.config.accounts.codex!.weeklyMax = 0;
+    f.card(1, pinned ? "accounts: claude" : "");
+    await f.tick();
+    Object.assign(f.titled("#1"), flagged);
+    await f.pass(10);
+    assert.equal(f.column(1), "Needs you");
+    assert.match(f.comments.at(-1)!.text, /No other eligible account/);
+    assert.equal(f.sent.length, 0);
+    assert.equal(f.configured.length, 0);
+  }
+});
+
+test("a refusal before a worktree exists starts another thread, and an unclear send is not repeated", async () => {
+  for (const prepared of [true, false]) {
+    const f = fakes();
+    f.card(1);
+    await f.tick();
+    const thread = f.titled("#1");
+    if (!prepared) thread.worktree = null;
+    Object.assign(thread, { ...flagged, error: "The request violates our usage policy." });
+    f.trouble.send = "after";
+    await f.tick();
+    f.restart();
+    f.trouble.send = null;
+    await f.pass(6);
+    assert.equal(f.records()[0]!.account, "codex");
+    assert.equal(f.configured.length, prepared ? 1 : 0);
+    assert.equal(f.sent.length, prepared ? 1 : 0);
+    assert.equal(f.started.length, prepared ? 1 : 2);
+    assert.equal(f.records()[0]!.threadId === thread.id, prepared);
+  }
+});
+
+test("a filter service outage follows the usual retry schedule", async () => {
+  const f = fakes();
+  f.card(1);
+  await f.tick();
+  Object.assign(f.titled("#1"), { ...flagged, error: "Safety filter service unavailable" });
+  await f.tick();
+  assert.ok(f.records()[0]!.retryAt);
+  await f.pass(5);
+  assert.equal(f.configured.length, 0);
+  assert.equal(f.sent.length, 1);
+});
+
+test("a refused card uses a spare only after the remaining authors run out of room", async () => {
+  for (const full of [false, true]) {
+    const f = fakes((c) => {
+      c.accounts.claude2 = { ...c.accounts.claude!, instance: "claude-2" };
+      c.accounts.codex!.reviewer = true;
+    });
+    f.usage.set("claude-2", structuredClone(f.usage.get("claude-1")!));
+    f.card(1);
+    await f.tick();
+    if (full) f.usage.get("claude-2")![0]!.usedPercent = 100;
+    Object.assign(f.titled("#1"), flagged);
+    await f.tick();
+    assert.equal(f.configured[0]!.instance, full ? "codex-1" : "claude-2");
+  }
+});
+
+test("a refusal can go to a free account of the same provider when the other provider is busy", async () => {
+  const f = fakes((c) => (c.accounts.codex2 = { ...c.accounts.codex!, instance: "codex-2" }));
+  f.usage.set("codex-2", structuredClone(f.usage.get("codex-1")!));
+  f.card(1, "accounts: claude");
+  await f.tick();
+  await answer(f, "#1", "card-result", DONE);
+  f.usage.get("claude-1")![0]!.usedPercent = 100;
+  Object.assign(f.titled("Review"), { ...flagged, error: "flagged" });
+  await f.tick();
+  assert.deepEqual(f.started.map((s) => s.instance), ["claude-1", "codex-1", "codex-2"]);
+});
+
 test("a review that fails twice in a row goes to another account, once", async () => {
   const f = fakes();
   const refuse = () => {
-    for (const t of f.threads.values()) if (t.title.startsWith("Review") && t.status === "running") Object.assign(t, { status: "failed", errorClass: "provider_error", error: "This content was flagged" });
+    for (const t of f.threads.values()) if (t.title.startsWith("Review") && t.status === "running") Object.assign(t, { status: "failed", errorClass: "provider_error", error: "Provider unavailable" });
   };
   const reviews = () => f.started.filter((s) => s.title.startsWith("Review")).map((s) => s.instance);
   f.card(1, "accounts: claude");
@@ -2152,7 +2539,7 @@ test("a review that fails leaves its provider, and comes back when the week of t
   await f.tick();
   assert.match(f.started.at(-1)!.instance, /codex/);
   for (let i = 0; i < 2; i++) {
-    Object.assign(last(), { status: "failed", errorClass: "provider_error", error: "flagged" });
+    Object.assign(last(), { status: "failed", errorClass: "provider_error", error: "Provider unavailable" });
     await f.pass(8);
   }
   assert.deepEqual(f.started.slice(2).map((s) => s.instance), ["claude-1"], "with one thread at most, too");
@@ -2738,12 +3125,12 @@ test("a card that lands goes on elsewhere until it is merged, and then ends here
   for (const merged of [false, true]) {
     const f = fakes((c) => void (c.machines = { pc: {} }));
     f.remote.owner = "o";
-    f.remote.checks = merged ? "passed" : "running";
     f.card(1);
     await f.tick();
     f.finish(f.titled("#1"), "card-result", DONE);
     await f.pass(2);
     f.finish(f.titled("Review of #1"), "card-review", PASS);
+    if (!merged) f.remote.checks = "running";
     for (let i = 0; i < 10 && !(merged ? f.records()[0]!.merged : f.records()[0]!.landing); i++) {
       if (merged && f.remote.merged.length) f.remote.checks = "running";
       await f.tick();

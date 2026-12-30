@@ -1,7 +1,7 @@
 import { atLimit, byWeekEnd, exhausted, isOff, noRoom, weekOver } from "./accounts.ts";
 import type { Board } from "./board.ts";
 import { checkSpec, isElsewhere, machineOf, overlap, parseCard, readBlock, slug } from "./card.ts";
-import type { Git } from "./git.ts";
+import type { Checks, Git } from "./git.ts";
 import * as prompts from "./prompts.ts";
 import { ordinal, type T3 } from "./t3.ts";
 import type { Card, CardRecord, CardSpec, Column, Config, Plan, Snapshot, Thread } from "./types.ts";
@@ -22,7 +22,7 @@ const MOVE_SETTLES = 90_000;
 const RETRY_AFTER = [5, 30, 60];
 /** The same for a limit that has reset: the wait is over, so the first attempt is at once. */
 const RESUME_AFTER = [0, 30, 60];
-/** A review whose turns fail this often in a row goes to another account: its provider is down, or refuses the content each time. */
+/** A review whose turns fail this often in a row goes to another account: its provider may be down. */
 const CHANGE_FAILURES = 2;
 const TELL_FAILURES = 3;
 const MAX_FAILURES = 24;
@@ -106,6 +106,20 @@ export function stateOf(thread: Thread | undefined, expected: string | null): St
     default:
       return "busy";
   }
+}
+
+const safeguards = /\bsafeguards flagged this (message|session)\b/i;
+
+/** A provider refusal is final for this account. A network or service error can clear. */
+function safetyRefusal(thread: Thread): boolean {
+  const code = /\b(content_filter|content_policy_violation|safety_filter|safety_refusal|safety_policy_violation)\b/i;
+  const error = thread.error ?? "";
+  if (thread.errorClass === "provider_error" && /^flagged[.!]?$/i.test(error.trim())) return true;
+  return code.test(thread.errorClass ?? "") || code.test(error) || safeguards.test(error)
+    || /\b(content|request|prompt) (was |has been |is )?flagged\b/i.test(error)
+    || /\b(blocked|refused|rejected|flagged|filtered)\b.*\b(safety|content (filters?|policy)|cybersecurity risk)\b/i.test(error)
+    || /\b(safety|content) (filters?|system|policy)\b.*\b(blocked|refused|rejected|flagged|triggered)\b/i.test(error)
+    || /\bviolat(es?|ed|ing) (our |the )?(usage|content|safety) polic(y|ies)\b/i.test(error);
 }
 
 /** A card that can go on now: a new one, or one a person put back in Ready. */
@@ -321,7 +335,7 @@ export class Dispatcher {
     }
     if (moved === "Ideas") {
       // Its thread is kept, so that Ready goes on with it instead of starting a second one.
-      Object.assign(r, { parked: true, away: false, slot: null, pending: null, landing: false, close: false, column: "Ideas", placed: "Ideas" });
+      Object.assign(r, { parked: true, away: false, slot: null, pending: null, checking: null, refusalRun: null, landing: false, close: false, column: "Ideas", placed: "Ideas" });
       this.p.log(`#${r.number} was put aside`);
       return this.save();
     }
@@ -355,12 +369,19 @@ export class Dispatcher {
     if (r.pending) return this.deliver(card, r);
     this.watch(r, thread);
     if (r.landing) return this.land(card, r);
+    if (r.checking && thread!.latestRunId !== r.runId) Object.assign(r, { checking: null, slot: r.account });
     if (r.role === "work" && !r.baseCommit && thread?.worktree) {
       r.baseCommit = await this.p.git.start(r.repo, thread.worktree, r.base);
       if (!r.baseCommit) {
         r.threadId = null;
         return this.park(card, r, "Needs you", `T3 gave the agent \`${thread.worktree}\`, which is not a worktree of \`${r.repo}\`. Stop its thread, and check that this repository is a project of its own in T3. Ready starts the card afresh.`);
       }
+    }
+    if (r.refusalRun && thread) {
+      if (thread.latestRunId !== r.refusalRun) r.refusalRun = null;
+      else if (["interrupted", "cancelled", "rolled_back", "failed"].includes(thread.status)) return this.changeAccount(card, r, thread);
+      else if (thread.status === "completed") r.refusalRun = null;
+      else return this.stopRefusal(card, r, thread);
     }
     switch (stateOf(thread, r.runId)) {
       case "busy": {
@@ -384,9 +405,16 @@ export class Dispatcher {
         this.tellOnce(r, `quiet ${r.seen}`, `Its T3 thread has shown no activity for ${TELL_QUIET / 60} hours. Look at it in T3; the card goes on by itself if the thread does.`);
         return this.show(card, r, "Needs you");
       }
-      case "asks":
-        this.tellOnce(r, `asks ${thread!.latestRunId}`, "The agent asks you something. Answer in its T3 thread; the card then goes on by itself.");
+      case "asks": {
+        const { id, inputId, latestRunId } = thread!;
+        const key = `asks ${latestRunId} ${inputId ?? ""}`;
+        if (inputId && latestRunId && r.told !== key) {
+          const question = await this.p.t3.question(id, inputId);
+          if (question && safeguards.test(question) && /switch to /i.test(question)) return this.stopRefusal(card, r, thread!);
+        }
+        this.tellOnce(r, key, "The agent asks you something. Answer in its T3 thread; the card then goes on by itself.");
         return this.show(card, r, "Needs you");
+      }
       case "limited": {
         const reset = thread!.limitResetAt ? Date.parse(thread!.limitResetAt) : 0;
         const refilled = this.isRefilled(r, thread!, this.ownerOf(r)!, this.isExhausted(r)) || (!r.failures && this.isEmptied(thread!, this.ownerOf(r)!));
@@ -397,6 +425,7 @@ export class Dispatcher {
         return this.show(card, r, "Limited");
       }
       case "failed":
+        if (safetyRefusal(thread!)) return this.changeAccount(card, r, thread!);
         await this.afterFailure(card, r, thread!, RETRY_AFTER, "Working");
         return this.reviewerFails(r, thread!);
       case "cut":
@@ -417,6 +446,53 @@ export class Dispatcher {
     const seen = thread ? `${thread.latestRunId} ${thread.status} ${thread.updatedAt}` : "gone";
     if (r.seen === seen) r.quiet++;
     else Object.assign(r, { seen, quiet: 0 });
+  }
+
+  /** A send while T3 waits for input would answer the question on the refusing account. */
+  private async stopRefusal(card: Card, r: CardRecord, thread: Thread): Promise<void> {
+    r.refusalRun = thread.latestRunId;
+    this.show(card, r, "Working");
+    if (!thread.stopRequested) await this.p.t3.interrupt(thread.id, r.refusalRun!, "The provider refused this turn. Another account will take over.");
+  }
+
+  /** A refusal never schedules a retry on the same account, even while the others are busy. */
+  private async changeAccount(card: Card, r: CardRecord, thread: Thread): Promise<void> {
+    const name = this.ownerOf(r)!;
+    const account = this.config.accounts[name];
+    const refused = new Set(r.refused);
+    if (account) refused.add(account.instance);
+    Object.assign(r, { refused: [...refused], slot: null, retryAt: null, failures: 0, held: null });
+    const none = () => this.park(card, r, "Needs you", `The safety filter of ${name} refused this ${r.role}. No other eligible account is left.`);
+    if (r.role === "review") {
+      if (!this.mayReview(r).length) return none();
+      await this.p.t3.settle(thread);
+      Object.assign(r, { failedReviewer: name, reviewThreadId: null, refusalRun: null });
+      return this.show(card, r, "Working");
+    }
+
+    const spec = readSpec(card);
+    if (!spec) return this.park(card, r, "Needs you", "The card cannot be read to choose another account.");
+    const accounts = this.config.accounts;
+    const eligible = (spec.accounts.length ? spec.accounts : Object.keys(accounts)).filter((n) => {
+      const a = accounts[n];
+      return a && a.slots > 0 && !isOff(a) && a.weeklyMax !== 0 && !refused.has(a.instance);
+    });
+    if (!eligible.length) return none();
+    const names = spec.accounts.length ? eligible : this.authors(spec.model, eligible);
+    const others = names.filter((n) => accounts[n]!.provider !== account?.provider);
+    const next = this.config.paused ? null : this.pick(others, spec.model, "card") ?? this.pick(names, spec.model, "card");
+    if (!next) return this.show(card, r, names.some((n) => !this.roomProblem(n, spec.model, "card")) ? "Working" : "Limited");
+
+    const model = spec.model ?? accounts[next]!.model;
+    if (thread.worktree) await this.p.t3.configure(thread.id, accounts[next]!, model);
+    else await this.p.t3.settle(thread);
+    this.p.log(`#${r.number} changes its author after a safety refusal: ${name} to ${next}`);
+    Object.assign(r, { account: next, model, slot: next, refusalRun: null });
+    if (thread.worktree) return this.say(card, r, prompts.resumePrompt);
+    r.threadId = null;
+    r.pending = { kind: "start", title: thread.title, at: this.stamp() };
+    this.save();
+    return this.deliver(card, r);
   }
 
   private async afterFailure(card: Card, r: CardRecord, thread: Thread, delays: number[], column: Column): Promise<void> {
@@ -460,8 +536,10 @@ export class Dispatcher {
   private columnOf = (r: CardRecord, column: Column): Column => (r.failures < TELL_FAILURES ? column : "Needs you");
 
   private async workDone(card: Card, r: CardRecord, thread: Thread): Promise<void> {
-    const result = readBlock(await this.p.t3.lastReply(thread.id), "card-result");
+    const result = r.checking?.result ?? readBlock(await this.p.t3.lastReply(thread.id), "card-result");
     if (!result || !["done", "more", "blocked"].includes(String(result.status))) return this.correct(card, r, "Your last message has no readable `card-result` block.");
+    const checking = r.checking;
+    r.checking = null;
     const summary = report(result);
     // What it posted so far is there for good.
     const links = r.asked === prompts.toPost ? lines("Notes", result.notes) : "";
@@ -516,6 +594,35 @@ export class Dispatcher {
       return this.show(card, r, "Working");
     }
     if (since && "base" in since && since.stale) return this.correct(card, r, prompts.stalePrompt(r));
+    if (house.lands) {
+      // A new tip needs its own checks, even when the previous ones already started.
+      if (checking?.commit !== tip) r.quiet = 0;
+      Object.assign(r, { checking: { commit: tip, result }, slot: null, runId: thread.latestRunId });
+      const way = await this.p.git.way(r.repo, r.branch, tip, since && "base" in since ? since.base : r.baseCommit!);
+      // A conflict can prevent workflows from starting. Once they run, a rebase can wait until after review.
+      const rebaseFirst = way.at === "behind" && way.checks === "none";
+      if (way.at !== "landed" && !rebaseFirst && this.waitForChecks(card, r, way.checks, tip)) return;
+      r.checking = null;
+      if (way.at !== "landed") {
+        if (typeof way.checks === "object") {
+          r.reports = [...(r.reports ?? []), summary];
+          this.tell(r, `**Checks failed for ${r.account}.** ${brief(result)}`);
+          return this.checksFailed(card, r, way.checks.failed);
+        }
+        if (rebaseFirst) {
+          if (r.rebaseTip === tip) return this.correct(card, r, prompts.rebasePrompt(r));
+          r.rebaseTip = tip;
+          r.reports = [...(r.reports ?? []), summary];
+          this.recovered(r);
+          return this.say(card, r, prompts.askedPrompt(prompts.rebasePrompt(r)));
+        }
+        if (way.checks === "none" || !way.pull) {
+          r.reports = [...(r.reports ?? []), summary];
+          return this.correct(card, r, prompts.uncheckedPrompt(r));
+        }
+      }
+      Object.assign(r, { checkFixes: 0, rebaseTip: null });
+    }
     if (since && "base" in since) Object.assign(r, { baseCommit: since.base, merged: null });
     // It may have brought the default branch in, which is not its own work.
     if (house.sends) r.baseCommit = (await this.p.git.start(r.repo, thread.worktree!, r.base).catch(() => null)) ?? r.baseCommit;
@@ -526,6 +633,8 @@ export class Dispatcher {
     const answer = [...(r.reports ?? []), summary].join("\n\n");
     // Sent, and changed again on the way: that counts as a round, or it could go on for ever.
     if (r.passed && r.asked && !r.answering && !house.lands) r.rounds++;
+    // Records saved before hadReview already name the commit of the previous review.
+    r.hadReview ??= !!r.reviewed;
     Object.assign(r, { role: "review", slot: null, reports: [], reviewed: tip, passed: null, asked: null, answering: false, answered: r.findings ? `${r.findings}\n\nThe author answered:\n\n${answer}` : answer });
     if (this.reviewerIsThere(r)) return this.say(card, r, prompts.reviewAgainPrompt(card, r, answer, house, since !== null), true);
     r.reviewThreadId = null;
@@ -622,14 +731,14 @@ export class Dispatcher {
     const found = Array.isArray(review.findings) ? (review.findings as Record<string, unknown>[]) : [];
     const findings = found.map((f, i) => `${i + 1}. \`${f?.where ?? "?"}\`: ${f?.problem ?? ""}\n   Evidence: ${f?.evidence ?? "none"}`).join("\n");
     // The card has what was found; the author gets how to see it again.
-    const text = `**Review by ${r.reviewAccount}: ${review.verdict}.** ${review.summary ?? ""}`.trim() + (found.length ? `\n\n${found.map((f) => `- ${f?.title || f?.problem || "?"}`).join("\n")}` : "") + lines("Friction", review.friction);
+    const text = `**Review by ${r.reviewAccount}: ${review.verdict}.** ${review.summary ?? ""}`.trim() + (found.length ? `\n\n${found.map((f) => `- ${f?.title || f?.problem || "?"}`).join("\n")}` : "") + lines("Friction", review.friction) + lines("Next", review.next);
     const house = await this.house(r);
     const { lands } = house;
     // Without its author, or when it changes at each attempt, a person sends it.
     const sends = house.sends && this.snapshot.threads.has(r.threadId ?? "") && r.rounds <= this.config.reviewRounds;
     const reviewed = r.reviewed ?? (await this.p.git.tip(r.repo, r.branch));
     // From here on it is the author's turn, whoever asks for it.
-    Object.assign(r, { role: "work", slot: null });
+    Object.assign(r, { role: "work", slot: null, hadReview: true });
     if (review.verdict === "pass") {
       r.findings = null;
       if (!lands && !sends && house.reviews.length) return this.park(card, r, "Needs you", `${text}\n\n${unposted(r)}`);
@@ -676,8 +785,8 @@ export class Dispatcher {
   private async land(card: Card, r: CardRecord): Promise<void> {
     const commit = r.passed!;
     if (!r.merged && !(await this.lands(r))) return this.park(card, r, "To merge", "`lands` does not name its repository any more, so it is not merged by itself.");
-    const back = (problem: string, why = "") => {
-      if (!this.snapshot.threads.has(r.threadId ?? "")) return this.park(card, r, "Needs you", `${why}${lost(r)}`);
+    const back = (problem: string) => {
+      if (!this.snapshot.threads.has(r.threadId ?? "")) return this.park(card, r, "Needs you", lost(r));
       r.landing = false;
       return this.correct(card, r, problem);
     };
@@ -698,17 +807,9 @@ export class Dispatcher {
     }
     if (way?.at === "foreign") return this.park(card, r, "To merge", "Its branch started from commits that are not on the default branch, so it is not merged by itself.");
     const checks = way ? way.checks : await this.p.git.checks(r.repo, r.merged!);
-    if (typeof checks === "object") {
-      if (r.rounds >= this.config.reviewRounds) return this.park(card, r, "Needs you", `These workflows still fail after ${r.rounds} rounds of fixes: ${checks.failed.join(", ")}.${r.merged ? ` The work is on the default branch, as \`${r.merged}\`.` : ""}`);
-      r.rounds++;
-      return back(prompts.brokenPrompt(r, checks.failed), `These workflows failed on ${r.merged ? "the default branch" : "its last commit"}: ${checks.failed.join(", ")}. `);
-    }
+    if (typeof checks === "object") return this.checksFailed(card, r, checks.failed);
     if (way?.at === "behind") return back(prompts.rebasePrompt(r));
-    if (checks === "running" || (checks === "none" && r.quiet < CHECKS_START)) {
-      if (r.quiet < TELL_QUIET) return this.show(card, r, "Working");
-      this.tellOnce(r, `checks ${r.merged ?? commit}`, `The workflows of \`${r.merged ?? commit}\` have not ended for ${TELL_QUIET / 60} hours. The card goes on by itself once they do.`);
-      return this.show(card, r, "Needs you");
-    }
+    if (this.waitForChecks(card, r, checks, r.merged ?? commit)) return;
     if (way) {
       if (checks === "none" || !way.pull) return back(prompts.uncheckedPrompt(r));
       // The next look says what it became, even when a merge succeeds and does not say so.
@@ -719,6 +820,31 @@ export class Dispatcher {
     const open = await this.p.git.unprotected(r.repo).catch(() => null);
     r.close = true;
     return this.park(card, r, "Done", `**On the default branch**, as \`${r.merged}\`${checks === "passed" ? ", with its checks passed" : ""}.${open ? `\n\nThat branch is not protected: \`agent-board protect ${open}\` gives it our ruleset.` : ""}`);
+  }
+
+  private async checksFailed(card: Card, r: CardRecord, failed: string[]): Promise<void> {
+    const fixes = r.landing ? r.rounds : (r.checkFixes ?? 0);
+    const merged = r.landing ? r.merged : null;
+    if (fixes >= this.config.reviewRounds) {
+      const after = fixes ? ` still fail after ${fixes} rounds of fixes` : " failed";
+      return this.park(card, r, "Needs you", `These workflows${after}: ${failed.join(", ")}.${merged ? ` The work is on the default branch, as \`${merged}\`.` : ""}`);
+    }
+    if (!this.snapshot.threads.has(r.threadId ?? "")) return this.park(card, r, "Needs you", `These workflows failed on ${merged ? "the default branch" : "its last commit"}: ${failed.join(", ")}. ${lost(r)}`);
+    if (r.landing) r.rounds++;
+    else r.checkFixes = fixes + 1;
+    r.landing = false;
+    this.recovered(r);
+    return this.say(card, r, prompts.askedPrompt(prompts.brokenPrompt(r.branch, failed, merged)));
+  }
+
+  private waitForChecks(card: Card, r: CardRecord, checks: Checks, commit: string): boolean {
+    if (checks !== "running" && !(checks === "none" && r.quiet < CHECKS_START)) return false;
+    if (r.quiet < TELL_QUIET) this.show(card, r, "Working");
+    else {
+      this.tellOnce(r, `checks ${commit}`, `The workflows of \`${commit}\` have not ended for ${TELL_QUIET / 60} hours. The card goes on by itself once they do.`);
+      this.show(card, r, "Needs you");
+    }
+    return true;
   }
 
   /** `more` is for the agent alone. */
@@ -744,6 +870,11 @@ export class Dispatcher {
    * the author's provider reviews too: the work would wait for hours while an account is left idle.
    */
   private reviewerNow(r: CardRecord): string | null {
+    if (r.refused?.length) {
+      const names = this.mayReview(r);
+      const provider = this.config.accounts[r.failedReviewer ?? ""]?.provider;
+      return this.pick(names.filter((n) => this.config.accounts[n]!.provider !== provider), null, "review") ?? this.pick(names, null, "review");
+    }
     const wanted = this.reviewers(r);
     const now = this.pick(wanted, null, "review");
     if (now || wanted.some((n) => !this.snapshot.usage.has(this.config.accounts[n]!.instance))) return now;
@@ -752,9 +883,12 @@ export class Dispatcher {
 
   /** The accounts with slots here. After one failed at this review, those of another provider, or else the others, while their week lasts. */
   private mayReview(r: CardRecord): string[] {
-    const names = Object.keys(this.config.accounts).filter((n) => this.config.accounts[n]!.slots > 0 && !isOff(this.config.accounts[n]!));
+    const names = Object.keys(this.config.accounts).filter((n) => {
+      const a = this.config.accounts[n]!;
+      return a.slots > 0 && !isOff(a) && !r.refused?.includes(a.instance);
+    });
     const failed = this.config.accounts[r.failedReviewer ?? ""];
-    if (!failed) return names;
+    if (!failed || r.refused?.length) return names;
     const others = names.filter((n) => n !== r.failedReviewer);
     return [others.filter((n) => this.config.accounts[n]!.provider !== failed.provider), others].find((all) => all.some((n) => !this.weekIsOver(n))) ?? names;
   }
@@ -921,7 +1055,7 @@ export class Dispatcher {
       return this.show(card, r, "Working");
     }
     if (r.role === "work") {
-      r.rounds = 0;
+      Object.assign(r, { rounds: 0, checkFixes: 0, rebaseTip: null });
       // Its author is told to read all that is there.
       if (house.sends && r.pull) r.heard = this.stamp();
     }
@@ -1059,8 +1193,7 @@ export class Dispatcher {
   }
 
   /** The accounts for new work: those kept for reviews only while no other has room. */
-  private authors(model: string | null): string[] {
-    const all = Object.keys(this.config.accounts);
+  private authors(model: string | null, all = Object.keys(this.config.accounts)): string[] {
     const first = all.filter((n) => !this.config.accounts[n]!.reviewer);
     return first.some((n) => !this.roomProblem(n, model, "card")) ? first : all;
   }
@@ -1179,7 +1312,7 @@ export class Dispatcher {
   private reviewerIsThere = (r: CardRecord) => r.reviewThreadId !== null && this.snapshot.threads.has(r.reviewThreadId) && (this.config.accounts[r.reviewAccount ?? ""]?.slots ?? 0) > 0;
   private stamp = (after = 0) => new Date(this.now() + after).toISOString();
   private mayRetry = (r: CardRecord) => !r.retryAt || this.now() >= Date.parse(r.retryAt);
-  private recovered = (r: CardRecord) => void Object.assign(r, { failures: 0, badAnswers: 0, retryAt: null, told: null, failedReviewer: null });
+  private recovered = (r: CardRecord) => void Object.assign(r, { failures: 0, badAnswers: 0, retryAt: null, told: null, failedReviewer: null, refused: [] });
 
   private running(r: CardRecord): boolean {
     const id = this.threadOf(r);
@@ -1290,7 +1423,7 @@ export class Dispatcher {
   /** Leaves the card to a person, and its slot to another card. */
   private park(card: Card, r: CardRecord, column: Column, comment: string | null): void {
     const runId = this.snapshot.threads.get(this.threadOf(r) ?? "")?.latestRunId ?? null;
-    Object.assign(r, { parked: true, away: false, slot: null, pending: null, landing: false, held: null, retryAt: null, runId });
+    Object.assign(r, { parked: true, away: false, slot: null, pending: null, checking: null, refusalRun: null, landing: false, held: null, retryAt: null, runId });
     if (comment) this.tell(r, comment);
     this.show(card, r, column);
   }
@@ -1374,6 +1507,12 @@ export class Dispatcher {
   private save(): void {
     this.p.store.save(this.records);
   }
+}
+
+export function cardStatus(r: CardRecord): string {
+  const checks = r.checking?.commit ?? (r.landing ? r.merged ?? r.passed : null);
+  const wait = checks ? `, waits for checks on ${checks.slice(0, 10)}` : r.parked || r.slot ? "" : ", waits for a slot";
+  return `#${r.number} ${r.column}: ${r.role} by ${r.role === "work" ? r.account : (r.reviewAccount ?? "nobody yet")}, ${r.branch}${wait}${r.retryAt ? `, next attempt at ${r.retryAt}` : ""}`;
 }
 
 function readSpec(card: Card): CardSpec | null {

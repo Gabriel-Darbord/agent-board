@@ -29,11 +29,22 @@ The dispatcher looks at the board and at T3 Code once a minute.
 | --- | --- | --- |
 | Ideas | Not started | You, or a planner |
 | Ready | An agent takes it as soon as an account has room, from the top | You, or a planner |
-| Working | An agent works on it, or reviews it | The dispatcher |
+| Working | An agent works on it or reviews it, or the board waits for checks | The dispatcher |
 | Limited | Waits for a usage limit to reset, then goes on alone | The dispatcher |
 | Needs you | Its last comment, or its T3 thread, says what for | The dispatcher |
 | To merge | Reviewed, in a repository of somebody else. Once it is merged there, the card goes to Done; when a maintainer writes there or it conflicts, back to Working | The dispatcher |
 | Done | On the default branch, or not wanted any more | The dispatcher; or you, by moving the card or closing the issue |
+
+In repositories where the board merges work, the author reports after pushing.
+The board waits for CI and asks the author to fix failed checks. Run
+`agent-board status` to see which cards are waiting.
+
+Authors and reviewers search files first and read long logs from the end.
+From the second review on, only errors, data loss, regressions, failed checks
+or unresolved findings send work back. Other suggestions go under *Next*.
+
+If a provider’s safety filter refuses work or a review, the board tries
+another eligible account immediately.
 
 ## Start
 

@@ -10,7 +10,7 @@ import { lock, readConfig } from "../src/files.ts";
 import { GUARD, plist, prepareCopy, sameFolder } from "../src/launchd.ts";
 import { crowded, overload } from "../src/machine.ts";
 import { checksOf, isDependabot, ourPullOf, type PullNode, realGit, slugOf, pullsOf, trailers, trailersOf } from "../src/git.ts";
-import { askedRun, asOf, readThread, readUsage, replyIn } from "../src/t3.ts";
+import { askedRun, asOf, pendingQuestion, readThread, readUsage, replyIn } from "../src/t3.ts";
 import { changeUse, parseUses, useOf, usesOf, withUses } from "../src/uses.ts";
 import { launched, runScript } from "../src/windows.ts";
 import { at, fakes } from "./fakes.ts";
@@ -120,6 +120,19 @@ test("reads what T3 0.1.17 said of a thread at its limit", () => {
   assert.equal(thread.asks || thread.waits, false);
   const usage = readUsage({ providers: [{ instanceId: "codex", usageLimits: { windows: [{ kind: "session", label: "Session", usedPercent: 100, resetsAt: "2026-12-22T16:23:38.000Z" }] } }, { instanceId: "off" }] });
   assert.deepEqual([...usage.keys()], ["codex"]);
+});
+
+test("only the current blocking question is read from the T3 projection", () => {
+  const request = { id: "q", kind: "user_input" };
+  const input = (extra: object) => readThread({ pendingRuntimeRequest: { ...request, ...extra } }).inputId;
+  assert.equal(input({}), "q");
+  for (const extra of [{ userOnly: true }, { blocking: false }, { kind: "approval" }]) assert.equal(input(extra), null);
+  const item = (requestId: string) => ({ type: "user_input_request", requestId, questions: [{ question: `Question ${requestId}` }] });
+  const turnItems = [item("old"), item("q")];
+  const projection = (status: string) => ({ runtimeRequests: [{ ...request, status }], turnItems });
+  assert.equal(pendingQuestion(projection("pending"), "q"), "Question q");
+  assert.equal(pendingQuestion(projection("pending"), "old"), null);
+  assert.equal(pendingQuestion(projection("resolved"), "q"), null);
 });
 
 test("a server left running does not hold a thread; a subagent and an awaited command do", () => {

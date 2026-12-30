@@ -114,6 +114,8 @@ export interface Thread {
   limitResetAt: string | null;
   /** The agent asks a person something: a question or an approval. */
   asks: boolean;
+  /** A blocking user input question, excluding approvals and private requests. */
+  inputId?: string | null;
   /** Background work or other threads that will wake the agent. */
   waits: boolean;
   /** A person stopped the latest run. */
@@ -155,6 +157,12 @@ export interface CardRecord {
   passed?: string | null;
   /** What `passed` became on the default branch. */
   merged?: string | null;
+  /** The author's report while the dispatcher checks its commit before review. */
+  checking?: { commit: string; result: Record<string, unknown> } | null;
+  /** Failed workflows sent back before the next review, separate from malformed answers. */
+  checkFixes?: number;
+  /** A request to rebase this commit is outstanding. */
+  rebaseTip?: string | null;
   /** `passed` is on its way to the default branch, or its checks run there. */
   landing?: boolean;
   /** What the author said each time it stopped with parts left, for the reviewer. */
@@ -187,8 +195,14 @@ export interface CardRecord {
   reviewThreadId: string | null;
   /** The account whose turns failed at this review, until another one has done it. */
   failedReviewer?: string | null;
+  /** Provider instances that refused this work or review, until it succeeds. */
+  refused?: string[];
+  /** The run being stopped because the provider offered to switch models. */
+  refusalRun?: string | null;
   /** The run the current thread must reach before its end counts. */
   runId: string | null;
+  /** A reviewer has given a verdict, even if nobody asked for fixes. */
+  hadReview?: boolean;
   /** Rounds of fixes asked for. */
   rounds: number;
   /** Starts, messages and turns that failed, in a row. */

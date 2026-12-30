@@ -84,7 +84,7 @@ says how it goes on.
 | `board` | The owner and the number of the project, and the repository of the issues |
 | `paused` | `true` stops new cards, new reviews and the planner. The others finish |
 | `maxThreads` | Agents at once on this computer, all accounts together |
-| `reviewRounds` | How often a review can send the work back. 0: no review, and all work waits in *To merge* |
+| `reviewRounds` | How many rounds of fixes a review can request. The same limit applies separately to failed workflows before each review. With zero, work waits for a person without a review |
 | `lands` | Repositories whose reviewed work is merged, besides those of the board's owner |
 | `sends` | Repositories of others, where agents open pull requests. `true`: any on GitHub |
 | `rules` | A file, or a list of files, that every author and reviewer gets |

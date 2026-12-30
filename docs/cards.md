@@ -65,18 +65,30 @@ run a branch yourself.
 
 ## From a card to a branch
 
+The prompts ask authors and reviewers to search first, then read the relevant
+part of each file. They save long logs to a file and read the end first.
+They still read the whole diff before running code from other people.
+
 1. The work runs in a T3 thread, in its own worktree and branch. The branch is
    named after what the card is about: `say-why-it-failed` for "Parser: say why
    it failed". An agent that stops with parts left is sent on with them in that
-   thread.
+   thread. In repositories where the board merges work, the author opens a
+   draft pull request and reports after pushing. The dispatcher waits for the
+   checks on that commit without holding a slot. Run `agent-board status` to
+   see the commit. Success starts review without another turn for the author.
+   Failure sends the names of the failed workflows to the author. The author
+   can try up to `reviewRounds` fixes before each review. An unreadable report
+   does not use a fix. If the branch is behind and no workflow has started,
+   the dispatcher asks for a rebase because a conflict can prevent checks
+   from starting. Once checks start, any rebase waits until after review.
+   A missing pull request or workflows that never start also go back to the author.
 2. Another provider reviews it, in a worktree of its own. When that provider has
    no room left or no free slot, another session of the author's provider does it
-   instead. When a review fails twice in a row, it goes once to another account,
-   of another provider if possible: some refuse to review network or security
-   code. A later round waits 15 minutes for the reviewer that knows the work.
-3. Its findings go back to the author, `reviewRounds` times at most. Once the
-   work went back twice, only what users would meet, or what a fix broke, is a
-   finding.
+   instead. A later round waits 15 minutes for the reviewer that knows the work.
+3. Its findings go back to the author, `reviewRounds` times at most. From the
+   second review on, only a wrong result, lost data, a regression, a failed
+   check or an earlier finding still open sends the work back. The reviewer
+   puts other useful observations under *Next* on the card.
 4. In a GitHub repository of the board's owner, or one that `lands` names in
    `config.json`, by its owner or as `owner/name`, the dispatcher then merges the
    pull request at the reviewed commit, once its workflows passed: one commit,
@@ -117,6 +129,19 @@ account before its reset, the dispatcher restarts the thread within a few
 minutes: it has T3 Code read the usage of each account again every ten minutes,
 and that of an account at a limit every two.
 
+When T3 reports that a provider’s safety filter refused work or a review, the
+dispatcher looks for another account at once. If the provider asks to switch
+models after a refusal, the dispatcher stops that run and waits for T3 to
+confirm the stop. It leaves other questions for you.
+The dispatcher keeps spare accounts for when no other eligible author has
+room. Among eligible accounts it prefers a different provider.
+The new author keeps the thread and worktree if T3 made one. A new reviewer
+starts in a fresh thread at the same commit. The card’s `accounts` and `model`
+still apply to the author. If all alternatives are busy, the card waits without
+holding a slot. If none are eligible or all have refused, it goes to *Needs you*.
+
+A review that fails twice in a row for another reason goes to another account
+once, with a different provider when possible.
 Anything else that fails, such as a provider, the network or T3 Code itself, is
 tried again after 5 minutes, then 30, then every hour. The card says so from the
 third failure, keeps its slot, and gives it up after 24. Moving it to Ready

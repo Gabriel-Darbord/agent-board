@@ -16,20 +16,19 @@ const RESULT = `End your last message with this block, filled in:
 const REVIEW = `End your last message with this block, filled in:
 
 \`\`\`card-review
-{"verdict": "pass or changes", "summary": "a limit that a person must know, or empty", "friction": ["a tool that failed or misled you"], "findings": [{"title": "the problem in 12 words at most", "where": "file:line", "problem": "what goes wrong, and with which input", "evidence": "what you ran or read"}]}
+{"verdict": "pass or changes", "summary": "a limit that a person must know, or empty", "friction": ["a tool that failed or misled you"], "next": ["a useful follow-up that does not hold up the card"], "findings": [{"title": "the problem in 12 words at most", "where": "file:line", "problem": "what goes wrong, and with which input", "evidence": "what you ran or read"}]}
 \`\`\`
 
-"summary", "friction" and the titles go on the card, where people read many of them: 30 words at most for the summary, one sentence for each friction, and nothing about what you checked. "problem" and "evidence" go to the author alone: all it needs to see the problem again, and no more.`;
+"summary", "friction", "next" and the titles go on the card, where people read many of them: 30 words at most for the summary, one sentence for each friction, and nothing about what you checked. "problem" and "evidence" go to the author alone: all it needs to see the problem again, and no more.`;
 
-/** Reviewers always find something rarer. Without a bar that rises, work that is good enough never ends. */
-const late = (r: CardRecord) => (r.rounds < LATE ? "" : `
+const late = (r: CardRecord) => !(r.hadReview ?? r.rounds > 0) ? "" : `
 
-This work already went back to its author ${r.rounds} times. From now on, a finding is only ${r.reviews?.length ? "an earlier one that is not settled, or a claim in a review that is wrong or that you could not see. Pass the rest." : 'an earlier one that is not settled, something a fix broke, lost data, or a fault that users would meet with ordinary input. Pass the rest, and name in "summary" the limit that matters most.'}`);
-const LATE = 2;
+From the second review on, request changes only for a wrong result, lost data, a regression, a failed check or an earlier finding still open.${r.reviews?.length ? " A wrong verdict or a claim you cannot verify counts as a wrong result." : ""} Put other useful observations in "next", outside "findings". If those are all you have, pass the work.`;
 
 /** Merged as one commit, the branch shares nothing with the default branch any more. */
-const afresh = (r: CardRecord) => `What comes next starts from there: run \`git fetch --prune\`, and put \`${r.branch}\` on the remote's default branch with \`git reset --hard\`. Then push that branch alone, with \`--force-with-lease\`, and open a new draft pull request.`;
+const afresh = (branch: string) => `What comes next starts from there: run \`git fetch --prune\`, and put \`${branch}\` on the remote's default branch with \`git reset --hard\`. Then push that branch alone, with \`--force-with-lease\`, and open a new draft pull request.`;
 
+const CHECKS = 'Report "done" as soon as you have pushed or restarted the checks. Do not watch the pull request or wait for CI. The board follows the checks and tells you which ones fail.';
 const MERGED = "Never merge it, and never push to the default branch: once your work is reviewed, it is merged by itself, as one commit under the pull request's title. So give it a short title that says what the whole of your work brings.";
 
 /** What holds for every card: whether reviewed work lands by itself, or is sent to the repository of somebody else, and the rules of the board's owner. */
@@ -41,7 +40,8 @@ export interface House {
   rules: string;
 }
 
-const rules = (house: House) => (house.rules.trim() ? `# Rules for every card\n\n${house.rules.trim()}\n\n` : "");
+const READ = "Search first, then read the relevant part of each file. Send long logs to a file and read the end first.";
+const rules = (house: House) => READ + "\n\n" + (house.rules.trim() ? `# Rules for every card\n\n${house.rules.trim()}\n\n` : "");
 
 /** A review is public, under the name of the account's owner, and somebody spends time on each line of it. */
 const REVIEWS = `- One file for each pull request, \`review-<number>.md\` at the root: the commit you reviewed, the verdict, the text to post, then after a line \`---\` how to see each finding again, for the agent that checks it. Commit them. This branch never leaves the computer.
@@ -93,14 +93,14 @@ ${card.body.trim()}
 - What you find on the way and the card's goal needs is part of it: do it. Put only what lies outside that goal under "next".
 - Run the checks the card names, and the repository's tests. Report what they printed, failures included.
 - Commit each part on \`${r.branch}\` as it is finished, and leave the worktree clean.
-- ${house.lands ? `Push the branch and open a draft pull request, so that the checks run on it, and wait until they pass. ${MERGED}` : house.sends ? "Keep the branch local, and open nothing: once your work is reviewed, you are asked to open its pull request. Never merge." : "In a repository of ours that has a remote, push the branch and open a draft pull request. In anybody else's, keep the branch local. Never merge."}
+- ${house.lands ? `Push the branch and open a draft pull request. ${CHECKS} ${MERGED}` : house.sends ? "Keep the branch local, and open nothing: once your work is reviewed, you are asked to open its pull request. Never merge." : "In a repository of ours that has a remote, push the branch and open a draft pull request. In anybody else's, keep the branch local. Never merge."}
 - Never release, tag or raise a version, and write no issue, and no comment until a later message here lets you. Do not name the card or its issue in commits and pull requests.
 - Remove what you made for checks outside the repository, and stop the processes you started.
 - Use no subagents: another agent reviews your work afterwards.
 
 ${rules(house)}${RESULT}`;
 
-export const rebasePrompt = (r: CardRecord) => `Your work passed its review, but the remote's default branch has moved. Fetch, rebase \`${r.branch}\` on it, run the tests again, and push \`${r.branch}\` alone, with \`--force-with-lease\`. Your work is reviewed again only if its own changes differ after that.`;
+export const rebasePrompt = (r: CardRecord) => `The remote's default branch has moved. Fetch, rebase \`${r.branch}\` on it, run the tests again, and push \`${r.branch}\` alone, with \`--force-with-lease\`. Resolve any conflicts and open a draft pull request if none is open. ${CHECKS}`;
 
 const LOCAL = "Push nothing, even when a pull request is open: once your work is reviewed, you are asked to.";
 const UNPOSTED = "Push nothing and post nothing: once another agent has checked your reviews, you are asked to post them.";
@@ -171,11 +171,11 @@ export const toPost = `Your reviews were checked by another agent. Now post them
 - Post nothing else there.
 - End with "done". "notes" go on the card this time: the link of each review, which has \`#pullrequestreview-\` in it, with its verdict and one line on what it says, and each one you left out by its number, such as #12, with "Nothing to post" and why. Name those of earlier turns too.`;
 
-export const stalePrompt = (r: CardRecord) => `Your earlier work is merged as one commit, \`${r.merged}\`, and \`${r.branch}\` still holds the commits it was made of. Run \`git fetch --prune\`, and move only what is newer, with \`git rebase --onto\` the remote's default branch \`${r.passed}\`. Run the tests again, push that branch alone, with \`--force-with-lease\`, and open a new draft pull request.`;
+export const stalePrompt = (r: CardRecord) => `Your earlier work is merged as one commit, \`${r.merged}\`, and \`${r.branch}\` still holds the commits it was made of. Run \`git fetch --prune\`, and move only what is newer, with \`git rebase --onto\` the remote's default branch \`${r.passed}\`. Run the tests again, push that branch alone, with \`--force-with-lease\`, and open a new draft pull request. ${CHECKS}`;
 
-export const uncheckedPrompt = (r: CardRecord) => `Your work passed its review, but no open pull request brings the last commit of \`${r.branch}\` to the default branch, or no workflow has run on it. Push that branch, open a draft pull request if none is open, and wait until its checks pass.`;
+export const uncheckedPrompt = (r: CardRecord) => `There is no open pull request that brings the last commit of \`${r.branch}\` to the default branch, or no workflow has run on it. Push that branch, and open a draft pull request if none is open. ${CHECKS}`;
 
-export const brokenPrompt = (r: CardRecord, failed: string[]) => `Your work passed its review${r.merged ? `, and is merged as \`${r.merged}\`` : ""}, but these workflows failed on ${r.merged ? "the default branch" : "its last commit"}: ${failed.join(", ")}. Read their logs. If your work is not the cause, run the failed jobs again. If it is, fix it on \`${r.branch}\`: the fix is then reviewed. ${r.merged ? afresh(r) : "Push that branch, and open a draft pull request if none is open."} Wait for the result in this turn.`;
+export const brokenPrompt = (branch: string, failed: string[], merged?: string | null) => `${merged ? `Your work is merged as \`${merged}\`, but these` : "These"} workflows failed on ${merged ? "the default branch" : "the last commit of your branch"}: ${failed.join(", ")}. Read their logs. If your work is not the cause, run the failed jobs again. If it is, fix it on \`${branch}\`: the fix is then reviewed. ${merged ? afresh(branch) : "Push that branch and open a draft pull request if none is open."} ${CHECKS}`;
 
 const checkPrompt = (card: Card, r: CardRecord, house: House) => `Check reviews before they are posted, as an adversary. Another agent wrote them, about pull requests that other people opened in this repository on GitHub: ${house.reviews.map((n) => `#${n}`).join(", ")}. You are in a worktree of your own, on a copy of its branch \`${r.branch}\`; the reviews are the files that \`git diff ${r.baseCommit ?? r.base}...HEAD\` shows.
 
@@ -218,7 +218,7 @@ export const toFix = (findings: string, house: House) => `Another agent reviewed
 
 ${findings}
 
-Check each finding first. Fix the ones that are right, ${house.reviews.length ? "in the files of the reviews" : "with a test when one can show it"}, and say in "notes" why for the ones that are not. Commit and leave the worktree clean. ${house.reviews.length ? UNPOSTED : house.sends ? `Repeat in "notes" each answer to maintainers that you still plan. ${LOCAL}` : "Push if you had pushed."}`;
+Check each finding first. Fix the ones that are right, ${house.reviews.length ? "in the files of the reviews" : "with a test when one can show it"}, and say in "notes" why for the ones that are not. Commit and leave the worktree clean. ${house.reviews.length ? UNPOSTED : house.sends ? `Repeat in "notes" each answer to maintainers that you still plan. ${LOCAL}` : house.lands ? `Push your changes. ${CHECKS}` : "Push if you had pushed."}`;
 
 export const morePrompt = `Go on with the parts of the card that are left. Do not stop between them.
 
@@ -238,7 +238,7 @@ ${rules(house)}${REVIEW}`;
 
 export const resumePrompt = "Continue where you left off, then finish as you were asked.";
 
-export const readyAgainPrompt = (card: Card, r: CardRecord, house: House, unchanged: boolean) => `Card #${card.number} was put back to Ready. Read it again with its latest comments, \`gh issue view ${card.url} --comments\`: it may ask for more than before. ${r.role === "work" ? `${r.merged ? `Your earlier work is merged, as \`${r.merged}\`. ${unchanged ? afresh(r) : "Your branch holds newer work: go on from it."} ` : ""}Do all of what is left, in this thread, and do not stop between its parts.${house.lands ? ` Push your branch and open a draft pull request if none is open, so that the checks run on it, and wait until they pass. ${MERGED}` : house.reviews.length ? (r.asked === toPost ? "" : ` ${UNPOSTED}`) : house.sends ? ` ${LOCAL}` : ""}` : "Then continue your review."}
+export const readyAgainPrompt = (card: Card, r: CardRecord, house: House, unchanged: boolean) => `Card #${card.number} was put back to Ready. Read it again with its latest comments, \`gh issue view ${card.url} --comments\`: it may ask for more than before. ${r.role === "work" ? `${r.merged ? `Your earlier work is merged, as \`${r.merged}\`. ${unchanged ? afresh(r.branch) : "Your branch holds newer work: go on from it."} ` : ""}Do all of what is left, in this thread, and do not stop between its parts.${house.lands ? ` Push your branch and open a draft pull request if none is open. ${CHECKS} ${MERGED}` : house.reviews.length ? (r.asked === toPost ? "" : ` ${UNPOSTED}`) : house.sends ? ` ${LOCAL}` : ""}` : `Then continue your review.${late(r)}`}
 ${r.role === "work" && house.sends && r.pull ? `
 # Your pull request
 
