@@ -8,8 +8,13 @@ const concerns = (w: UsageWindow, model: string) => /^(session|weekly)$/i.test(w
 
 const windowsOf = (account: AccountConfig, model: string, usage: Usage) => (usage.get(account.instance) ?? []).filter((w) => concerns(w, model));
 
+/** True when the board may use nothing of the account. */
+export const isOff = (account: AccountConfig) => account.weeklyReserve >= 100;
+
 /** Why nothing new may start on this account, or null when it has room. A new card needs more room than a review: what is left of the week has to finish it. */
 export function noRoom(account: AccountConfig, model: string, usage: Usage, now: number, what: "card" | "review"): string | null {
+  if (isOff(account)) return "it is off";
+  if (what === "card" && account.weeklyMax === 0) return "it only reviews";
   const windows = windowsOf(account, model, usage);
   if (!windows.length) return "T3 reports no usage for it";
   for (const w of windows) {
@@ -22,10 +27,10 @@ export function noRoom(account: AccountConfig, model: string, usage: Usage, now:
 const spent = (account: AccountConfig, w: UsageWindow, now: number) => used(w, now) >= (w.kind === "weekly" ? 100 - account.weeklyReserve : 100);
 
 /** True while nothing may run on the account: a limit is used up, or its week is down to the reserve. */
-export const exhausted = (account: AccountConfig, model: string, usage: Usage, now: number) => windowsOf(account, model, usage).some((w) => spent(account, w, now));
+export const exhausted = (account: AccountConfig, model: string, usage: Usage, now: number) => isOff(account) || windowsOf(account, model, usage).some((w) => spent(account, w, now));
 
 /** The same for the week alone, which can last for days. */
-export const weekOver = (account: AccountConfig, model: string, usage: Usage, now: number) => windowsOf(account, model, usage).some((w) => w.kind === "weekly" && spent(account, w, now));
+export const weekOver = (account: AccountConfig, model: string, usage: Usage, now: number) => isOff(account) || windowsOf(account, model, usage).some((w) => w.kind === "weekly" && spent(account, w, now));
 
 /** True when the provider itself stops the account, whatever the reserve. */
 export const atLimit = (account: AccountConfig, model: string, usage: Usage, now: number) => windowsOf(account, model, usage).some((w) => used(w, now) >= 100);

@@ -15,11 +15,47 @@ name is yours to choose. Cards use it in `accounts`.
 `agent-board accounts` shows what each one has used. "No usage" means that
 `instance` is wrong, or not signed in.
 
+## Choose how each account is used
+
+One issue of the board says it for every computer, and counts within a minute.
+Change it with a command:
+
+```sh
+agent-board use codex reviews       # codex only reviews from now on
+agent-board use claude cards 20     # claude takes cards, and keeps 20% of its week for you
+agent-board use claude off          # its agents stop, and go on once it is used again
+agent-board use                     # how each one is used, and what is left of it
+```
+
+The first change creates the issue, in Ideas, with that line alone. You can also edit it on GitHub, from a
+phone for instance. It has one line for each account:
+
+````
+```accounts
+claude: cards, keep 20%
+codex: reviews
+```
+````
+
+| Use | Meaning |
+| --- | --- |
+| `cards` | Works on cards and reviews |
+| `spare` | The same, but takes a card only when no `cards` account has room |
+| `reviews` | Only reviews. The cards it already has go on |
+| `off` | Nothing. Its agents stop, and go on once it is used again |
+
+`keep` is the last percentage of the week, which the board never uses. No card starts in
+the 10% before it: they are for finishing what is under way. A line that cannot be read
+is not followed, and a comment on the issue says why.
+
+A line replaces `weeklyReserve`, `weeklyMax` and `reviewer` of `config.json`, described
+next. An account without a line follows `config.json`.
+
 ## Share out the accounts
 
 A card that a limit stops costs more than time: hours later, its agent has to
 read its whole context again. So start only what an account can finish, with
-these settings of each account in `config.json`:
+these settings of each account in `config.json`, on each computer:
 
 | Setting | Meaning |
 | --- | --- |

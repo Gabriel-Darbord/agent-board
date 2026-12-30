@@ -192,6 +192,13 @@ export function fakes(change: (c: Config) => void = () => {}) {
     card(number: number, spec = "", column: Column = "Ready", repo = "/repo") {
       cards.push({ number, title: `Card ${number}`, body: `Do it.\n\n\`\`\`card\nrepo: ${repo}\n${spec}\n\`\`\``, url: `https://github.com/o/r/issues/${number}`, open: true, column });
     },
+    /** The issue that says how the accounts are used. */
+    uses(lines: string, number = 99) {
+      const body = `Any words.\n\n\`\`\`accounts\n${lines}\n\`\`\``;
+      const there = cards.find((c) => c.number === number);
+      if (there) there.body = body;
+      else cards.push({ number, title: "How each account is used", body, url: `https://github.com/o/r/issues/${number}`, open: true, column: "Ideas" });
+    },
     column: (number: number) => cards.find((c) => c.number === number)!.column,
     /** Looks once a minute for that long. */
     async pass(minutes: number) {

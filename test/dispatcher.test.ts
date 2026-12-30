@@ -2185,7 +2185,7 @@ test("above its weekly line, an account starts no card, but goes on with those i
   f.card(2);
   await f.tick();
   assert.deepEqual(columns(f), ["Working", "Ready"]);
-  assert.match(f.dispatcher.waiting.get(2)!, /claude: weekly limit 85% used, new cards stop at 80%; codex: weekly limit 10% used, new cards stop at 0%/);
+  assert.match(f.dispatcher.waiting.get(2)!, /claude: weekly limit 85% used, new cards stop at 80%; codex: it only reviews/);
   f.finish(f.titled("#1"), "card-result", DONE);
   await f.tick();
   assert.equal(f.started[1]!.instance, "codex-1", "it reviews all the same");
@@ -2768,4 +2768,156 @@ test("a card under way whose block breaks is left alone when another computer ma
   f.cards[0]!.column = "Ready";
   await f.pass(3);
   assert.deepEqual([f.column(1), f.comments.length], ["Needs you", 1]);
+});
+
+test("the board says how the accounts are used, and a change counts at the next look", async () => {
+  const f = fakes();
+  f.uses("claude: reviews\ncodex: reviews");
+  f.card(1);
+  await f.tick();
+  assert.equal(f.column(1), "Ready");
+  f.uses("claude: reviews\ncodex: cards, keep 0%");
+  await f.tick();
+  assert.deepEqual(f.started.map((s) => s.instance), ["codex-1"]);
+  assert.equal(f.column(99), "Ideas", "that issue is no card");
+  assert.equal(f.comments.length, 0);
+  assert.equal(f.lines.filter((l) => l.startsWith("accounts")).length, 2);
+});
+
+test("that issue is no card in Ready either, and without it config.json counts", async () => {
+  const f = fakes((c) => (c.accounts.claude!.weeklyMax = 0));
+  f.uses("claude: cards\ncodex: off");
+  f.cards[0]!.column = "Ready";
+  f.card(1);
+  await f.tick();
+  assert.equal(f.column(99), "Ready");
+  assert.deepEqual(f.started.map((s) => s.instance), ["claude-1"]);
+  f.cards[0]!.open = false;
+  f.card(2);
+  await f.tick();
+  assert.deepEqual(f.started.map((s) => s.instance), ["claude-1", "codex-1"]);
+});
+
+test("the agents of an account that is off stop, and go on once it is used again", async () => {
+  const f = fakes();
+  f.card(1, "accounts: claude");
+  await f.tick();
+  f.uses("claude: off");
+  await f.pass(3);
+  assert.equal(f.titled("#1").status, "interrupted");
+  assert.equal(f.column(1), "Limited");
+  assert.match(f.lines.join("\n"), /#1 stops: claude is off/);
+  f.card(2, "accounts: claude");
+  await f.tick();
+  assert.match(f.dispatcher.waiting.get(2)!, /claude: it is off/);
+  assert.equal(f.sent.length, 0);
+  f.uses("claude: cards");
+  await f.tick();
+  assert.match(f.sent[0]!.message, /Continue where you left off/);
+  assert.equal(f.column(1), "Working");
+});
+
+test("a line that cannot be read is told once on the issue, by one computer", async () => {
+  const f = fakes();
+  f.uses("claude: card");
+  f.trouble.comment = "before";
+  await f.tick();
+  f.trouble.comment = null;
+  await f.pass(3);
+  f.restart();
+  await f.pass(3);
+  assert.deepEqual(f.comments.map((c) => c.card), [99]);
+  assert.match(f.comments[0]!.text, /`claude: card` cannot be read/);
+  const g = fakes((c) => (c.machine = "attic"));
+  g.uses("claude: card");
+  await g.pass(3);
+  assert.equal(g.comments.length, 0);
+});
+
+test("an account kept as a spare plans cards only while no other has room", async () => {
+  const f = fakes((c) => void (c.planner = { folder: "/ideas", brief: "Take the best idea." }));
+  f.uses("claude: reviews\ncodex: spare");
+  await f.tick();
+  assert.deepEqual(f.started.map((s) => s.instance), ["codex-1"]);
+});
+
+test("an account that is off is never waited for, whatever T3 reports of it", async () => {
+  const f = fakes((c) => (c.maxThreads = 1));
+  f.card(1, "accounts: claude");
+  await f.tick();
+  f.usage.set("claude-1", [f.usage.get("claude-1")![0]!]);
+  f.uses("claude: off");
+  f.card(2);
+  await f.pass(3);
+  assert.equal(f.titled("#1").status, "interrupted", "without a weekly window too");
+  assert.equal(f.titled("#2").status, "running", "it takes the place of the one that stopped");
+  f.usage.delete("claude-1");
+  f.card(3, "accounts: claude");
+  await answer(f, "#2", "card-result", DONE);
+  assert.equal(f.started.at(-1)!.instance, "codex-1", "it reviews, and the other is not waited for");
+  await f.pass(200);
+  assert.equal(f.column(3), "Ready");
+});
+
+test("a review on an account that is off goes to another one", async () => {
+  const f = fakes();
+  f.card(1, "accounts: claude");
+  await f.tick();
+  await answer(f, "#1", "card-result", DONE);
+  assert.equal(f.started.at(-1)!.instance, "codex-1");
+  f.usage.set("codex-1", [f.usage.get("codex-1")![0]!]);
+  f.uses("codex: off");
+  await f.pass(5);
+  assert.equal(f.started.at(-1)!.instance, "claude-1");
+});
+
+test("an account switched off and on does not look refilled", async () => {
+  const f = fakes();
+  f.card(1, "accounts: claude");
+  await f.tick();
+  f.limit(f.titled("#1"), "claude-1");
+  f.usage.get("claude-1")![0]!.usedPercent = 97;
+  f.uses("claude: off");
+  await f.pass(3);
+  f.uses("claude: cards");
+  await f.pass(3);
+  assert.equal(f.sent.length, 0);
+});
+
+test("no account may do anything: a card waits, and nobody is asked", async () => {
+  const f = fakes();
+  f.card(1, "accounts: claude");
+  await f.tick();
+  f.finish(f.titled("#1"), "card-result", DONE);
+  f.uses("claude: off\ncodex: off");
+  await f.pass(200);
+  assert.equal(f.column(1), "Limited");
+  f.uses("claude: off\ncodex: reviews");
+  await f.pass(2);
+  assert.equal(f.started.at(-1)!.instance, "codex-1");
+});
+
+test("a review under way goes on in its thread after every account was off", async () => {
+  const f = fakes();
+  f.card(1, "accounts: claude");
+  await f.tick();
+  await answer(f, "#1", "card-result", DONE);
+  f.uses("claude: off\ncodex: off");
+  await f.pass(5);
+  assert.equal(f.titled("Review of #1").status, "interrupted");
+  f.uses("claude: cards\ncodex: cards");
+  await f.pass(2);
+  assert.equal(f.started.length, 2);
+  assert.equal(f.titled("Review of #1").status, "running");
+});
+
+test("an account without usage is told about when the only other one is off", async () => {
+  const f = fakes();
+  f.uses("claude: off");
+  f.usage.delete("codex-1");
+  f.card(1);
+  await f.pass(200);
+  assert.equal(f.column(1), "Needs you");
+  assert.match(f.comments.at(-1)!.text, /codex/);
+  assert.doesNotMatch(f.comments.at(-1)!.text, /claude/);
 });

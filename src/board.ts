@@ -108,6 +108,10 @@ export class GitHubBoard implements Board {
     await exec("gh", ["issue", "close", card.url]);
   }
 
+  async edit(card: Card, body: string): Promise<void> {
+    await exec("gh", ["issue", "edit", card.url, "--body-file", "-"], { input: body });
+  }
+
   async hasComment(card: Card, text: string, since: string): Promise<boolean> {
     const issue = JSON.parse(await exec("gh", ["issue", "view", card.url, "--json", "comments"])) as { comments: { body: string; createdAt: string }[] };
     const plain = (s: string) => s.replace(/\r/g, "").trim();

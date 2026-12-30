@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { text } from "node:stream/consumers";
-import { exhausted, noRoom } from "../src/accounts.ts";
+import { exhausted, isOff, noRoom } from "../src/accounts.ts";
 import { GitHubBoard } from "../src/board.ts";
 import { Dispatcher } from "../src/dispatcher.ts";
 import { checkLength, checkSpec, isElsewhere, parseCard } from "../src/card.ts";
@@ -16,6 +16,7 @@ import { machineProblem } from "../src/machine.ts";
 import { protect } from "../src/protect.ts";
 import { setup } from "../src/setup.ts";
 import { CliT3 } from "../src/t3.ts";
+import { changeUse, useOf, usesOf, withUses } from "../src/uses.ts";
 import * as windows from "../src/windows.ts";
 
 /** The folder of the board: its config.json, and what the dispatcher keeps in `state`. */
@@ -32,12 +33,27 @@ const POLL = 60_000;
 const commands: Record<string, () => Promise<void>> = {
   /** Looks and changes nothing. */
   async accounts() {
-    const { usage } = await t3.snapshot(new Set());
-    for (const [name, a] of Object.entries(config().accounts)) {
+    const read = config();
+    const [{ usage }, uses] = await Promise.all([t3.snapshot(new Set()), new GitHubBoard(read.board).cards().then(usesOf, (error: Error) => error)]);
+    if (uses instanceof Error) console.log(`The board cannot be read, so these are the settings of config.json alone: ${uses.message}`);
+    const applied = withUses(read, uses instanceof Error ? null : (uses?.body ?? null));
+    for (const problem of applied.problems) console.log(`not followed: ${problem}`);
+    for (const [name, a] of Object.entries(applied.config.accounts)) {
       const windows = (usage.get(a.instance) ?? []).map((w) => `${w.label} ${w.usedPercent}% used, resets ${w.resetsAt ?? "at an unknown time"}`);
       const problem = noRoom(a, a.model, usage, Date.now(), "card");
-      console.log(`${name}: ${exhausted(a, a.model, usage, Date.now()) ? "at its limit or reserve" : problem ? `no new card: ${problem}` : "has room"}\n  ${windows.join("\n  ")}`);
+      console.log(`${name} (${useOf(a)}): ${!a.slots ? "no slots on this computer" : isOff(a) ? "starts nothing" : exhausted(a, a.model, usage, Date.now()) ? "at its limit or reserve" : problem ? `no new card: ${problem}` : "has room"}\n  ${windows.join("\n  ")}`);
     }
+  },
+  /** Changes how an account is used, on every computer. */
+  async use() {
+    const [name, use, keep] = process.argv.slice(3);
+    if (!name) return commands.accounts!();
+    const read = config();
+    const board = new GitHubBoard(read.board);
+    const card = usesOf(await board.cards());
+    const body = changeUse(read, card?.body ?? null, name, use ?? "", keep);
+    if (card) await board.edit(card, body);
+    console.log(`${name}: ${useOf(withUses(read, body).config.accounts[name]!)}\n${card?.url ?? (await board.add("Ideas", "How each account is used", body))}`);
   },
   async status() {
     await commands.accounts!();
@@ -159,7 +175,7 @@ function quoted(word: string): string {
 
 const chosen = commands[process.argv[2] ?? ""];
 if (!chosen) {
-  console.error("usage: agent-board run | status | accounts | add Ready|Ideas <title> | move <number> Ready|Ideas | setup | protect <owner/name>... | guard [<charge>] | install | uninstall");
+  console.error("usage: agent-board run | status | accounts | use [<account> cards|spare|reviews|off [<keep>]] | add Ready|Ideas <title> | move <number> Ready|Ideas | setup | protect <owner/name>... | guard [<charge>] | install | uninstall");
   process.exit(2);
 }
 await chosen().catch((error: Error) => {

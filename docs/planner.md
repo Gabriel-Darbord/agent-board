@@ -70,11 +70,11 @@ flowchart TD
 ## Set it up
 
 ```json
-"planner": { "folder": "~/ideas", "accounts": ["claude"], "brief": "planner.md" }
+"planner": { "folder": "~/ideas", "brief": "planner.md" }
 ```
 
 - `folder` is where the session works.
-- `accounts` are those it may use. Without it: all that are not `reviewer`.
+- `accounts` are those it may use. Without it: those that [take cards](accounts.md#choose-how-each-account-is-used).
 - `brief` is a file beside `config.json`. It says where ideas come from, which of
   them agents may start at once, and which need a person.
   [An example](../example/planner.md) is there to start from.
