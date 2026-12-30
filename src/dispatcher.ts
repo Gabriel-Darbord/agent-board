@@ -1,7 +1,7 @@
 import { atLimit, byWeekEnd, exhausted, isOff, noRoom, weekOver } from "./accounts.ts";
 import type { Board } from "./board.ts";
 import { checkSpec, isElsewhere, machineOf, overlap, parseCard, readBlock, slug } from "./card.ts";
-import type { Git } from "./git.ts";
+import type { Checks, Git } from "./git.ts";
 import * as prompts from "./prompts.ts";
 import { ordinal, type T3 } from "./t3.ts";
 import type { Card, CardRecord, CardSpec, Column, Config, Plan, Snapshot, Thread } from "./types.ts";
@@ -321,7 +321,7 @@ export class Dispatcher {
     }
     if (moved === "Ideas") {
       // Its thread is kept, so that Ready goes on with it instead of starting a second one.
-      Object.assign(r, { parked: true, away: false, slot: null, pending: null, landing: false, close: false, column: "Ideas", placed: "Ideas" });
+      Object.assign(r, { parked: true, away: false, slot: null, pending: null, checking: null, landing: false, close: false, column: "Ideas", placed: "Ideas" });
       this.p.log(`#${r.number} was put aside`);
       return this.save();
     }
@@ -355,6 +355,7 @@ export class Dispatcher {
     if (r.pending) return this.deliver(card, r);
     this.watch(r, thread);
     if (r.landing) return this.land(card, r);
+    if (r.checking && thread!.latestRunId !== r.runId) Object.assign(r, { checking: null, slot: r.account });
     if (r.role === "work" && !r.baseCommit && thread?.worktree) {
       r.baseCommit = await this.p.git.start(r.repo, thread.worktree, r.base);
       if (!r.baseCommit) {
@@ -460,8 +461,10 @@ export class Dispatcher {
   private columnOf = (r: CardRecord, column: Column): Column => (r.failures < TELL_FAILURES ? column : "Needs you");
 
   private async workDone(card: Card, r: CardRecord, thread: Thread): Promise<void> {
-    const result = readBlock(await this.p.t3.lastReply(thread.id), "card-result");
+    const result = r.checking?.result ?? readBlock(await this.p.t3.lastReply(thread.id), "card-result");
     if (!result || !["done", "more", "blocked"].includes(String(result.status))) return this.correct(card, r, "Your last message has no readable `card-result` block.");
+    const checking = r.checking;
+    r.checking = null;
     const summary = report(result);
     // What it posted so far is there for good.
     const links = r.asked === prompts.toPost ? lines("Notes", result.notes) : "";
@@ -516,6 +519,18 @@ export class Dispatcher {
       return this.show(card, r, "Working");
     }
     if (since && "base" in since && since.stale) return this.correct(card, r, prompts.stalePrompt(r));
+    if (house.lands) {
+      // A new tip needs its own checks, even when the previous ones already started.
+      if (checking?.commit !== tip) r.quiet = 0;
+      Object.assign(r, { checking: { commit: tip, result }, slot: null, runId: thread.latestRunId });
+      const way = await this.p.git.way(r.repo, r.branch, tip, since && "base" in since ? since.base : r.baseCommit!);
+      if (way.at !== "landed" && this.waitForChecks(card, r, way.checks, tip)) return;
+      r.checking = null;
+      if (way.at !== "landed" && (typeof way.checks === "object" || way.checks === "none" || !way.pull)) {
+        r.reports = [...(r.reports ?? []), summary];
+        return this.correct(card, r, typeof way.checks === "object" ? prompts.brokenPrompt({ ...r, merged: null }, way.checks.failed) : prompts.uncheckedPrompt(r));
+      }
+    }
     if (since && "base" in since) Object.assign(r, { baseCommit: since.base, merged: null });
     // It may have brought the default branch in, which is not its own work.
     if (house.sends) r.baseCommit = (await this.p.git.start(r.repo, thread.worktree!, r.base).catch(() => null)) ?? r.baseCommit;
@@ -704,11 +719,7 @@ export class Dispatcher {
       return back(prompts.brokenPrompt(r, checks.failed), `These workflows failed on ${r.merged ? "the default branch" : "its last commit"}: ${checks.failed.join(", ")}. `);
     }
     if (way?.at === "behind") return back(prompts.rebasePrompt(r));
-    if (checks === "running" || (checks === "none" && r.quiet < CHECKS_START)) {
-      if (r.quiet < TELL_QUIET) return this.show(card, r, "Working");
-      this.tellOnce(r, `checks ${r.merged ?? commit}`, `The workflows of \`${r.merged ?? commit}\` have not ended for ${TELL_QUIET / 60} hours. The card goes on by itself once they do.`);
-      return this.show(card, r, "Needs you");
-    }
+    if (this.waitForChecks(card, r, checks, r.merged ?? commit)) return;
     if (way) {
       if (checks === "none" || !way.pull) return back(prompts.uncheckedPrompt(r));
       // The next look says what it became, even when a merge succeeds and does not say so.
@@ -719,6 +730,16 @@ export class Dispatcher {
     const open = await this.p.git.unprotected(r.repo).catch(() => null);
     r.close = true;
     return this.park(card, r, "Done", `**On the default branch**, as \`${r.merged}\`${checks === "passed" ? ", with its checks passed" : ""}.${open ? `\n\nThat branch is not protected: \`agent-board protect ${open}\` gives it our ruleset.` : ""}`);
+  }
+
+  private waitForChecks(card: Card, r: CardRecord, checks: Checks, commit: string): boolean {
+    if (checks !== "running" && !(checks === "none" && r.quiet < CHECKS_START)) return false;
+    if (r.quiet < TELL_QUIET) this.show(card, r, "Working");
+    else {
+      this.tellOnce(r, `checks ${commit}`, `The workflows of \`${commit}\` have not ended for ${TELL_QUIET / 60} hours. The card goes on by itself once they do.`);
+      this.show(card, r, "Needs you");
+    }
+    return true;
   }
 
   /** `more` is for the agent alone. */
@@ -1290,7 +1311,7 @@ export class Dispatcher {
   /** Leaves the card to a person, and its slot to another card. */
   private park(card: Card, r: CardRecord, column: Column, comment: string | null): void {
     const runId = this.snapshot.threads.get(this.threadOf(r) ?? "")?.latestRunId ?? null;
-    Object.assign(r, { parked: true, away: false, slot: null, pending: null, landing: false, held: null, retryAt: null, runId });
+    Object.assign(r, { parked: true, away: false, slot: null, pending: null, checking: null, landing: false, held: null, retryAt: null, runId });
     if (comment) this.tell(r, comment);
     this.show(card, r, column);
   }
@@ -1374,6 +1395,12 @@ export class Dispatcher {
   private save(): void {
     this.p.store.save(this.records);
   }
+}
+
+export function cardStatus(r: CardRecord): string {
+  const checks = r.checking?.commit ?? (r.landing ? r.merged ?? r.passed : null);
+  const wait = checks ? `, waits for checks on ${checks.slice(0, 10)}` : r.parked || r.slot ? "" : ", waits for a slot";
+  return `#${r.number} ${r.column}: ${r.role} by ${r.role === "work" ? r.account : (r.reviewAccount ?? "nobody yet")}, ${r.branch}${wait}${r.retryAt ? `, next attempt at ${r.retryAt}` : ""}`;
 }
 
 function readSpec(card: Card): CardSpec | null {

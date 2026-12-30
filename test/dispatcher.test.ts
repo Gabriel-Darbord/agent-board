@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { cardStatus } from "../src/dispatcher.ts";
 import type { Column } from "../src/types.ts";
 import { at, CHANGES, DONE, fakes, PASS, RESET } from "./fakes.ts";
 
@@ -1058,8 +1059,70 @@ async function answer(f: ReturnType<typeof fakes>, title: string, block: string,
 }
 const TIP = "tip of card-1";
 
+test("the board waits for the reported commit without holding a slot or waking its author on success", async () => {
+  const f = fakes((c) => (c.maxThreads = 1));
+  f.remote.owner = "o";
+  f.remote.checks = "none";
+  f.card(1);
+  await f.tick();
+  assert.match(f.started[0]!.message, /Do not watch the pull request or wait for CI/);
+  await answer(f, "#1", "card-result", DONE);
+  assert.match(cardStatus(f.records()[0]!), /waits for checks on tip of car$/);
+  assert.equal(f.records()[0]!.slot, null);
+  f.restart();
+  f.remote.checks = "running";
+  await f.pass(12);
+  assert.equal(f.started.length, 1);
+  assert.equal(f.sent.length, 0);
+  f.remote.checks = "passed";
+  await f.tick();
+  assert.equal(f.started[1]!.base, TIP);
+  assert.match(f.started[1]!.message, /npm test → 3 pass/);
+  await answer(f, "Review", "card-review", PASS);
+  assert.match(cardStatus(f.records()[0]!), /waits for checks/);
+  await f.pass(3);
+  assert.equal(f.sent.length, 0);
+  assert.equal(f.column(1), "Done");
+});
+
+test("a failed check goes to the author once before review, with the names and the earlier report", async () => {
+  const f = fakes();
+  f.remote.owner = "o";
+  f.remote.checks = "running";
+  f.card(1);
+  await f.tick();
+  await answer(f, "#1", "card-result", { ...DONE, notes: "First report" });
+  f.remote.checks = { failed: ["Linux", "Windows"] };
+  await f.pass(3);
+  assert.equal(f.started.length, 1);
+  assert.equal(f.sent.length, 1);
+  assert.equal(f.sent[0]!.thread, f.titled("#1").id);
+  assert.match(f.sent[0]!.message, /Linux, Windows/);
+  assert.doesNotMatch(f.sent[0]!.message, /passed its review|Wait for the result/);
+  f.remote.checks = "passed";
+  f.tips.set("card-1", "fixed");
+  await answer(f, "#1", "card-result", DONE);
+  assert.equal(f.started[1]!.base, "fixed");
+  assert.match(f.started[1]!.message, /First report/);
+  assert.equal(f.records()[0]!.rounds, 0);
+});
+
+test("missing workflows or a missing pull request go back to the author before review", async () => {
+  for (const change of [{ checks: "none" }, { pull: null }] as const) {
+    const f = fakes();
+    Object.assign(f.remote, { owner: "o", ...change });
+    f.card(1);
+    await f.tick();
+    await answer(f, "#1", "card-result", DONE);
+    await f.pass(12);
+    assert.equal(f.started.length, 1);
+    assert.match(f.sent[0]!.message, /open a draft pull request/);
+  }
+});
+
 test("reviewed work lands by itself in the owner's repositories, and its threads are put away", async () => {
-  const f = await reviewed((f) => (f.remote.checks = "running"));
+  const f = await reviewed();
+  f.remote.checks = "running";
   assert.match(f.started[0]!.message, /never push to the default branch/);
   await f.pass(5);
   assert.deepEqual(f.remote.merged, [], "not before its checks passed");
@@ -1102,11 +1165,14 @@ test("work whose checks fail once it landed is fixed, and the fix is reviewed", 
 });
 
 test("workflows that keep failing end with a person", async () => {
-  const f = await reviewed((f) => (f.remote.checks = { failed: ["test"] }));
-  for (let n = 0; n < 4; n++) {
+  const f = await reviewed();
+  f.remote.checks = { failed: ["test"] };
+  for (let n = 0; n < 2; n++) {
     await f.pass(3);
     f.tips.set("card-1", `fix ${n}`);
+    f.remote.checks = "passed";
     await answer(f, "#1", "card-result", DONE);
+    f.remote.checks = { failed: ["test"] };
     await answer(f, "Review", "card-review", PASS);
   }
   await f.pass(3);
@@ -1129,7 +1195,8 @@ test("a rebase that changes nothing in the work needs no second review", async (
 });
 
 test("a commit made after the review does not land with it", async () => {
-  const f = await reviewed((f) => (f.remote.checks = "running"));
+  const f = await reviewed();
+  f.remote.checks = "running";
   f.tips.set("card-1", "more");
   f.remote.checks = "passed";
   await f.pass(4);
@@ -1142,7 +1209,8 @@ test("a landing goes on without its author's thread, and stops when a person wri
   gone.threads.delete(gone.titled("#1").id);
   await gone.pass(5);
   assert.equal(gone.column(1), "Done");
-  const f = await reviewed((f) => (f.remote.checks = "running"));
+  const f = await reviewed();
+  f.remote.checks = "running";
   f.resume(f.titled("#1"));
   f.remote.checks = "passed";
   await f.pass(3);
@@ -1211,7 +1279,6 @@ test("a repository that `lands` no longer names is not merged any more, and its 
   const f = await reviewed((f) => {
     f.remote.owner = "Our-Team";
     f.config.lands = ["our-team/repo"];
-    f.remote.checks = "running";
   });
   assert.equal(f.column(1), "Working");
   f.config.lands = ["our-team/other"];
@@ -1716,9 +1783,10 @@ test("a merge that took effect without saying so is not made twice", async () =>
 
 test("a branch without checks, or without its pull request, is not merged", async () => {
   for (const change of [{ checks: "none" }, { pull: null }] as const) {
-    const f = await reviewed((f) => Object.assign(f.remote, change));
+    const f = await reviewed();
+    Object.assign(f.remote, change);
     await f.pass(12);
-    assert.match(f.sent.at(-1)!.message, /no open pull request brings/);
+    assert.match(f.sent.at(-1)!.message, /no open pull request that brings/);
     assert.deepEqual(f.remote.merged, []);
     Object.assign(f.remote, { checks: "passed", pull: 7 });
     await answer(f, "#1", "card-result", DONE);
@@ -1783,12 +1851,16 @@ test("newer work after a merge is not wiped, and its reviewer is told where it s
   assert.match(f.sent.at(-1)!.message, /rebase --onto/);
   f.remote.stale = false;
   await answer(f, "#1", "card-result", DONE);
+  f.restart();
+  f.remote.checks = "passed";
+  await f.tick();
   assert.match(f.sent.at(-1)!.message, /git diff base of part 2\.\.\.HEAD/);
   assert.deepEqual(f.remote.merged, [TIP]);
 });
 
 test("a person who writes as the work is merged goes on after the merge", async () => {
-  const f = await reviewed((f) => (f.remote.checks = "running"));
+  const f = await reviewed();
+  f.remote.checks = "running";
   f.remote.merged.push(TIP);
   f.resume(f.titled("#1"));
   f.tips.set("card-1", "also X");
@@ -2738,12 +2810,12 @@ test("a card that lands goes on elsewhere until it is merged, and then ends here
   for (const merged of [false, true]) {
     const f = fakes((c) => void (c.machines = { pc: {} }));
     f.remote.owner = "o";
-    f.remote.checks = merged ? "passed" : "running";
     f.card(1);
     await f.tick();
     f.finish(f.titled("#1"), "card-result", DONE);
     await f.pass(2);
     f.finish(f.titled("Review of #1"), "card-review", PASS);
+    if (!merged) f.remote.checks = "running";
     for (let i = 0; i < 10 && !(merged ? f.records()[0]!.merged : f.records()[0]!.landing); i++) {
       if (merged && f.remote.merged.length) f.remote.checks = "running";
       await f.tick();

@@ -5,7 +5,7 @@ import path from "node:path";
 import { text } from "node:stream/consumers";
 import { exhausted, isOff, noRoom } from "../src/accounts.ts";
 import { GitHubBoard } from "../src/board.ts";
-import { Dispatcher } from "../src/dispatcher.ts";
+import { cardStatus, Dispatcher } from "../src/dispatcher.ts";
 import { checkLength, checkSpec, isElsewhere, parseCard } from "../src/card.ts";
 import { exec } from "../src/exec.ts";
 import { FileStore, holderOf, lock, readConfig } from "../src/files.ts";
@@ -60,7 +60,7 @@ const commands: Record<string, () => Promise<void>> = {
     const d = dispatcher();
     await d.look();
     const starting = await d.startable();
-    for (const r of d.active) console.log(`#${r.number} ${r.column}: ${r.role} by ${r.role === "work" ? r.account : (r.reviewAccount ?? "nobody yet")}, ${r.branch}${r.parked || r.slot ? "" : ", waits for a slot"}${r.retryAt ? `, next attempt at ${r.retryAt}` : ""}`);
+    for (const r of d.active) console.log(cardStatus(r));
     for (const s of starting) console.log(`#${s.card.number} can start on ${s.account} with ${s.model}`);
     for (const [number, why] of d.waiting) console.log(`#${number} waits: ${why}`);
     console.log(`planner: ${d.planner}`);

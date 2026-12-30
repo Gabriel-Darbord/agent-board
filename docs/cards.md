@@ -68,7 +68,12 @@ run a branch yourself.
 1. The work runs in a T3 thread, in its own worktree and branch. The branch is
    named after what the card is about: `say-why-it-failed` for "Parser: say why
    it failed". An agent that stops with parts left is sent on with them in that
-   thread.
+   thread. In repositories where the board merges work, the author opens a
+   draft pull request and reports after pushing. The dispatcher waits for the
+   checks on that commit without holding a slot. Run `agent-board status` to
+   see the commit. Success starts review without another turn for the author.
+   Failure sends the names of the failed workflows to the author. A missing
+   pull request or workflows that never start also go back to the author.
 2. Another provider reviews it, in a worktree of its own. When that provider has
    no room left or no free slot, another session of the author's provider does it
    instead. When a review fails twice in a row, it goes once to another account,
