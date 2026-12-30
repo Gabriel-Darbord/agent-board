@@ -21,7 +21,7 @@ const REVIEW = `End your last message with this block, filled in:
 
 "summary", "friction", "next" and the titles go on the card, where people read many of them: 30 words at most for the summary, one sentence for each friction, and nothing about what you checked. "problem" and "evidence" go to the author alone: all it needs to see the problem again, and no more.`;
 
-const late = (r: CardRecord) => r.rounds === 0 ? "" : `
+const late = (r: CardRecord) => !(r.hadReview ?? r.rounds > 0) ? "" : `
 
 From the second review on, request changes only for a wrong result, lost data, a regression, a failed check or an earlier finding still open.${r.reviews?.length ? " A wrong verdict or a claim you cannot verify counts as a wrong result." : ""} Put other useful observations in "next", outside "findings". If those are all you have, pass the work.`;
 

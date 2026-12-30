@@ -197,6 +197,8 @@ export interface CardRecord {
   refused?: string[];
   /** The run the current thread must reach before its end counts. */
   runId: string | null;
+  /** A reviewer has given a verdict, even if nobody asked for fixes. */
+  hadReview?: boolean;
   /** Rounds of fixes asked for. */
   rounds: number;
   /** Starts, messages and turns that failed, in a row. */

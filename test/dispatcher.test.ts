@@ -1378,6 +1378,21 @@ test("with `sends` at true, work goes to any owner on GitHub, and stays here wit
   }
 });
 
+test("the second review is limited after a pass, even after Ready or a changed rebase", async () => {
+  for (const ready of [true, false]) {
+    const f = await reviewed((f) => { if (ready) f.remote.owner = null; });
+    if (ready) f.cards[0]!.column = "Ready";
+    else f.remote.at = "behind";
+    await f.pass(3);
+    f.restart();
+    f.remote.at = "ready";
+    f.tips.set("card-1", "different");
+    await answer(f, "#1", "card-result", DONE);
+    assert.equal(f.records()[0]!.rounds, 0);
+    assert.match(f.sent.at(-1)!.message, /From the second review on/);
+  }
+});
+
 test("from the second review, suggestions go on the card without another round", async () => {
   for (const spec of ["", "review: 12"]) {
     const f = fakes((c) => (c.reviewRounds = 5));

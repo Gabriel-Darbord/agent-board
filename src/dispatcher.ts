@@ -609,6 +609,8 @@ export class Dispatcher {
     const answer = [...(r.reports ?? []), summary].join("\n\n");
     // Sent, and changed again on the way: that counts as a round, or it could go on for ever.
     if (r.passed && r.asked && !r.answering && !house.lands) r.rounds++;
+    // Records saved before hadReview already name the commit of the previous review.
+    r.hadReview ??= !!r.reviewed;
     Object.assign(r, { role: "review", slot: null, reports: [], reviewed: tip, passed: null, asked: null, answering: false, answered: r.findings ? `${r.findings}\n\nThe author answered:\n\n${answer}` : answer });
     if (this.reviewerIsThere(r)) return this.say(card, r, prompts.reviewAgainPrompt(card, r, answer, house, since !== null), true);
     r.reviewThreadId = null;
@@ -712,7 +714,7 @@ export class Dispatcher {
     const sends = house.sends && this.snapshot.threads.has(r.threadId ?? "") && r.rounds <= this.config.reviewRounds;
     const reviewed = r.reviewed ?? (await this.p.git.tip(r.repo, r.branch));
     // From here on it is the author's turn, whoever asks for it.
-    Object.assign(r, { role: "work", slot: null });
+    Object.assign(r, { role: "work", slot: null, hadReview: true });
     if (review.verdict === "pass") {
       r.findings = null;
       if (!lands && !sends && house.reviews.length) return this.park(card, r, "Needs you", `${text}\n\n${unposted(r)}`);
