@@ -11,6 +11,7 @@ import { GUARD, plist, prepareCopy, sameFolder } from "../src/launchd.ts";
 import { crowded, overload } from "../src/machine.ts";
 import { checksOf, isDependabot, ourPullOf, type PullNode, realGit, slugOf, pullsOf, trailers, trailersOf } from "../src/git.ts";
 import { askedRun, asOf, readThread, readUsage, replyIn } from "../src/t3.ts";
+import { changeUse, parseUses, useOf, usesOf, withUses } from "../src/uses.ts";
 import { launched, runScript } from "../src/windows.ts";
 import { at, fakes } from "./fakes.ts";
 
@@ -409,4 +410,55 @@ test("only what those who may write to the repository say on our own pull reques
     ],
   };
   assert.deepEqual(of(pull("ours", { comments, reviews }))!.asks.map((a) => a.url), ["changes", "remarks", "reviews", "member", "owner", "merges", "reviews"], "oldest first");
+});
+
+test("the board says how each account is used, line by line", () => {
+  const { config } = fakes();
+  const body = "Words.\n\n```accounts\r\nclaude:  Cards , keep 20 %\r\n\r\ncodex: reviews\r\n```\r\nMore.";
+  const { config: c, problems } = withUses(config, body);
+  assert.deepEqual(problems, []);
+  assert.deepEqual([c.accounts.claude!.weeklyReserve, c.accounts.claude!.weeklyMax, c.accounts.claude!.reviewer], [20, 70, false]);
+  assert.deepEqual([c.accounts.codex!.weeklyReserve, c.accounts.codex!.weeklyMax], [10, 0], "what a line does not say stays");
+  assert.equal(config.accounts.claude!.weeklyMax, undefined, "the configuration itself does not change");
+  assert.deepEqual(Object.values(c.accounts).map(useOf), ["cards, keep 20%", "reviews, keep 10%"]);
+  assert.equal(useOf(withUses(config, "```accounts\nclaude: spare, keep 0%\n```").config.accounts.claude!), "spare, keep 0%");
+  assert.equal(useOf(withUses(config, "```accounts\nclaude: off, keep 0%\n```").config.accounts.claude!), "off");
+  assert.equal(withUses(config, null).config, config);
+});
+
+test("a line that cannot be read is told, and the others count", () => {
+  const { config } = fakes();
+  const { config: c, problems } = withUses(config, "```accounts\nclaude: card\ncodex: spare\ncodex: off\ntoString: off\nclaude: cards, keep 101%\n```");
+  assert.equal(c.accounts.claude, config.accounts.claude);
+  assert.equal(c.accounts.codex!.reviewer, true);
+  assert.equal(problems.length, 4);
+  assert.match(problems.join("\n"), /`claude: card` cannot be read[^]*second line[^]*keep 101%` cannot be read[^]*no account is called `toString`: there are `claude`, `codex`/);
+});
+
+test("the issue of the accounts is an open one with the block, and never a card that quotes it", () => {
+  const f = fakes();
+  f.uses("claude: off", 5);
+  f.uses("claude: cards", 4);
+  f.card(1);
+  f.cards.at(-1)!.body += "\n```accounts\nclaude: off\n```";
+  assert.equal(usesOf(f.cards)!.number, 4);
+  f.cards.find((c) => c.number === 4)!.open = false;
+  assert.equal(usesOf(f.cards)!.number, 5);
+  assert.equal(usesOf(f.cards.slice(2)), null);
+});
+
+test("one command writes the use of an account, and leaves the rest of the issue alone", () => {
+  const { config } = fakes();
+  const lines = (body: string) => /```accounts\n([^]*?)\n```/.exec(body)![1]!.split("\n");
+  const first = changeUse(config, null, "codex", "reviews", undefined);
+  assert.deepEqual(lines(first), ["claude: cards, keep 10%", "codex: reviews, keep 10%"]);
+  assert.deepEqual(parseUses(first).problems, []);
+  const off = changeUse(config, `$& before\n${first}after`, "claude", "off", undefined);
+  assert.deepEqual(lines(off), ["claude: off, keep 10%", "codex: reviews, keep 10%"]);
+  assert.match(off, /^\$& before\n[^]*after$/);
+  assert.deepEqual(lines(changeUse(config, off, "claude", "cards", "25%")), ["claude: cards, keep 25%", "codex: reviews, keep 10%"]);
+  assert.deepEqual(lines(changeUse(config, "```accounts\nclaude: cadrs\n```", "claude", "spare", "0")), ["claude: spare, keep 0%"], "it repairs a line");
+  assert.deepEqual(lines(changeUse(config, "```accounts\n```", "claude", "cards", undefined)), ["claude: cards, keep 10%"]);
+  assert.throws(() => changeUse(config, null, "cody", "cards", undefined), /no account is called cody: there are claude, codex/);
+  for (const [use, keep] of [["card", undefined], ["cards", "101"], ["cards", "x"]] as const) assert.throws(() => changeUse(config, null, "codex", use, keep), /^Error: usage/);
 });

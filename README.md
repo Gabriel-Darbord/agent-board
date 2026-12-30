@@ -83,7 +83,7 @@ its `.gitignore` leaves out `state`, which belongs to one computer.
 
 - [Cards](docs/cards.md): how to write one, and its way from Ready to a merged branch.
 - [The planner](docs/planner.md): how and when new cards are made.
-- [Accounts and settings](docs/accounts.md): share out the limits of your subscriptions.
+- [Accounts and settings](docs/accounts.md): choose what each subscription is used for, and change it at any time.
 - [Computers](docs/computers.md): several computers, and the battery of a laptop.
 - [Repositories](docs/repositories.md): protect their default branch, and merge updates of dependencies.
 

@@ -1,10 +1,11 @@
-import { atLimit, byWeekEnd, exhausted, noRoom, weekOver } from "./accounts.ts";
+import { atLimit, byWeekEnd, exhausted, isOff, noRoom, weekOver } from "./accounts.ts";
 import type { Board } from "./board.ts";
 import { checkSpec, isElsewhere, machineOf, overlap, parseCard, readBlock, slug } from "./card.ts";
 import type { Git } from "./git.ts";
 import * as prompts from "./prompts.ts";
 import { ordinal, type T3 } from "./t3.ts";
 import type { Card, CardRecord, CardSpec, Column, Config, Plan, Snapshot, Thread } from "./types.ts";
+import { useOf, usesOf, withUses } from "./uses.ts";
 
 const MINUTE = 60_000;
 /** T3 restarts a thread at its reset; past this, the dispatcher does it. */
@@ -130,6 +131,10 @@ export class Dispatcher {
   private snapshot: Snapshot = { threads: new Map(), usage: new Map() };
   private config: Config;
   private plan: Plan | null;
+  /** The issue that says how the accounts are used, and what is wrong with it. */
+  private uses: Card | null = null;
+  private misread: string[] = [];
+  private readonly told = { uses: "", problems: "" };
   /** Holds new cards and planning sessions; what has started goes on, reviews included. */
   private machine: string | null = null;
   private updatedAt = -Infinity;
@@ -161,6 +166,7 @@ export class Dispatcher {
   /** One look at T3 and at the board, and what follows from it. Nothing changes when either is down. */
   async tick(): Promise<void> {
     await this.look();
+    await this.tellUses().catch((error: Error) => this.p.log(`accounts: ${error.message}`));
     const going = new Set(this.records.filter(this.isGoing));
     for (const r of [...this.records]) await this.guarded(r, () => (going.has(r) ? this.handOver(r) : this.follow(r)));
     // Before any new card, those already started that wait for a slot.
@@ -186,10 +192,29 @@ export class Dispatcher {
   }
 
   async look(): Promise<void> {
-    this.config = this.p.config();
+    const read = this.p.config();
     const [snapshot, cards] = await Promise.all([this.p.t3.snapshot(this.followed()), this.p.board.cards()]);
+    this.uses = usesOf(cards);
+    const { config, problems } = withUses(read, this.uses?.body ?? null);
+    this.config = config;
+    this.misread = problems;
     this.snapshot = snapshot;
-    this.cards = new Map(cards.map((c) => [c.number, c]));
+    this.cards = new Map(cards.filter((c) => c !== this.uses).map((c) => [c.number, c]));
+  }
+
+  /** Says on the issue of the accounts, once, what is wrong with its lines. One computer does: the others would repeat it. */
+  private async tellUses(): Promise<void> {
+    const now = this.uses ? Object.entries(this.config.accounts).map(([name, a]) => `${name}: ${useOf(a)}`).join("; ") : "";
+    if (now !== this.told.uses && (now || this.told.uses)) this.p.log(now ? `accounts, as #${this.uses!.number} says: ${now}` : "accounts, as config.json says");
+    this.told.uses = now;
+    const problems = this.misread.map((m) => `- ${m}`).join("\n");
+    if (problems === this.told.problems) return;
+    if (problems && !this.config.machine) {
+      const text = `These lines are not followed. Without a line, the settings of each computer count.\n\n${problems}`;
+      // After a restart, it may be there already.
+      if (!(await this.p.board.hasComment(this.uses!, text, new Date(this.now() - CLOSED_AFTER).toISOString()))) await this.p.board.comment(this.uses!, text);
+    }
+    this.told.problems = problems;
   }
 
   private followed = () => new Set([this.plan?.threadId, ...this.records.flatMap((r) => [r.threadId, r.reviewThreadId])].filter((id) => id != null));
@@ -346,7 +371,7 @@ export class Dispatcher {
             r.held = run;
             this.save();
             await this.p.t3.interrupt(thread!.id, run);
-            this.p.log(`#${r.number} stops: ${this.ownerOf(r)} is down to its weekly reserve`);
+            this.p.log(`#${r.number} stops: ${this.ownerOf(r)} is ${isOff(this.config.accounts[this.ownerOf(r)!]!) ? "off" : "down to its weekly reserve"}`);
           }
           return this.show(card, r, "Limited");
         }
@@ -857,9 +882,7 @@ export class Dispatcher {
         else this.waiting.set(card.number, `${again.account}: ${this.isExhausted(again) ? "limit reached" : this.crowded(again.account)}`);
       } else if (this.machine) this.waiting.set(card.number, this.machine);
       else {
-        const all = Object.keys(this.config.accounts);
-        const authors = all.filter((n) => !this.config.accounts[n]!.reviewer);
-        const names = spec.accounts.length ? spec.accounts : authors.some((n) => !this.roomProblem(n, spec.model, "card")) ? authors : all;
+        const names = spec.accounts.length ? spec.accounts : this.authors(spec.model);
         const account = this.pick(names, spec.model, "card", chosen.map((c) => c.account));
         if (account) go(account, spec.model ?? this.config.accounts[account]!.model);
         else {
@@ -1028,6 +1051,13 @@ export class Dispatcher {
     return inUse.length < this.config.maxThreads && inUse.filter((u) => u === name).length < this.config.accounts[name]!.slots;
   }
 
+  /** The accounts for new work: those kept for reviews only while no other has room. */
+  private authors(model: string | null): string[] {
+    const all = Object.keys(this.config.accounts);
+    const first = all.filter((n) => !this.config.accounts[n]!.reviewer);
+    return first.some((n) => !this.roomProblem(n, model, "card")) ? first : all;
+  }
+
   /** An account with a free slot and room in its limits. */
   private pick(names: string[], model: string | null, what: "card" | "review", taken: string[] = []): string | null {
     const free = names.filter((n) => this.hasSlot(n, taken) && !this.roomProblem(n, model, what));
@@ -1042,7 +1072,7 @@ export class Dispatcher {
     const planner = this.config.planner;
     if (!planner || this.config.paused || this.machine || (this.plan && this.now() < Date.parse(this.plan.next!) && !this.isDry(this.plan))) return;
     if ([...this.cards.values()].filter((c) => c.open && c.column === "Ready" && !this.isElsewhere(c)).length >= PLAN_ENOUGH) return;
-    const account = this.pick(planner.accounts ?? Object.keys(this.config.accounts).filter((n) => !this.config.accounts[n]!.reviewer), null, "card");
+    const account = this.pick(planner.accounts ?? this.authors(null), null, "card");
     if (!account) return;
     // Saved first: an attempt whose end is unknown is then found by its title.
     const plan: Plan = { title: `Plan cards, ${this.stamp().slice(0, 16)}`, account, at: this.stamp(), known: this.pastIdeas(), threadId: null, runId: null, quiet: 0, next: null };

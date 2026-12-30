@@ -2769,3 +2769,74 @@ test("a card under way whose block breaks is left alone when another computer ma
   await f.pass(3);
   assert.deepEqual([f.column(1), f.comments.length], ["Needs you", 1]);
 });
+
+test("the board says how the accounts are used, and a change counts at the next look", async () => {
+  const f = fakes();
+  f.uses("claude: reviews\ncodex: reviews");
+  f.card(1);
+  await f.tick();
+  assert.equal(f.column(1), "Ready");
+  f.uses("claude: reviews\ncodex: cards, keep 0%");
+  await f.tick();
+  assert.deepEqual(f.started.map((s) => s.instance), ["codex-1"]);
+  assert.equal(f.column(99), "Ideas", "that issue is no card");
+  assert.equal(f.comments.length, 0);
+  assert.equal(f.lines.filter((l) => l.startsWith("accounts")).length, 2);
+});
+
+test("that issue is no card in Ready either, and without it config.json counts", async () => {
+  const f = fakes((c) => (c.accounts.claude!.weeklyMax = 0));
+  f.uses("claude: cards\ncodex: off");
+  f.cards[0]!.column = "Ready";
+  f.card(1);
+  await f.tick();
+  assert.equal(f.column(99), "Ready");
+  assert.deepEqual(f.started.map((s) => s.instance), ["claude-1"]);
+  f.cards[0]!.open = false;
+  f.card(2);
+  await f.tick();
+  assert.deepEqual(f.started.map((s) => s.instance), ["claude-1", "codex-1"]);
+});
+
+test("the agents of an account that is off stop, and go on once it is used again", async () => {
+  const f = fakes();
+  f.card(1, "accounts: claude");
+  await f.tick();
+  f.uses("claude: off");
+  await f.pass(3);
+  assert.equal(f.titled("#1").status, "interrupted");
+  assert.equal(f.column(1), "Limited");
+  assert.match(f.lines.join("\n"), /#1 stops: claude is off/);
+  f.card(2, "accounts: claude");
+  await f.tick();
+  assert.match(f.dispatcher.waiting.get(2)!, /claude: it is off/);
+  assert.equal(f.sent.length, 0);
+  f.uses("claude: cards");
+  await f.tick();
+  assert.match(f.sent[0]!.message, /Continue where you left off/);
+  assert.equal(f.column(1), "Working");
+});
+
+test("a line that cannot be read is told once on the issue, by one computer", async () => {
+  const f = fakes();
+  f.uses("claude: card");
+  f.trouble.comment = "before";
+  await f.tick();
+  f.trouble.comment = null;
+  await f.pass(3);
+  f.restart();
+  await f.pass(3);
+  assert.deepEqual(f.comments.map((c) => c.card), [99]);
+  assert.match(f.comments[0]!.text, /`claude: card` cannot be read/);
+  const g = fakes((c) => (c.machine = "attic"));
+  g.uses("claude: card");
+  await g.pass(3);
+  assert.equal(g.comments.length, 0);
+});
+
+test("an account kept as a spare plans cards only while no other has room", async () => {
+  const f = fakes((c) => void (c.planner = { folder: "/ideas", brief: "Take the best idea." }));
+  f.uses("claude: reviews\ncodex: spare");
+  await f.tick();
+  assert.deepEqual(f.started.map((s) => s.instance), ["codex-1"]);
+});

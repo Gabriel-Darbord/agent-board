@@ -41,7 +41,7 @@ export interface Config {
   planner?: {
     /** The folder it works in: a project of T3, or it becomes one. */
     folder: string;
-    /** The accounts it may use; without it, those that take new cards. */
+    /** The accounts it may use; without it, the same as for a card. */
     accounts?: string[];
     /** Hours before the next session, after one that wrote cards. */
     hours?: number;

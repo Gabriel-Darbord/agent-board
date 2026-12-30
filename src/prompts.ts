@@ -262,7 +262,7 @@ export const planPrompt = (board: Config["board"], command: string, brief: strin
 
 - Cards are the issues of \`${board.repository}\`, on project ${board.project} of \`${board.owner}\`: \`gh project item-list ${board.project} --owner ${board.owner} --format json --limit 500\` gives their columns, and \`gh issue view <number> --repo ${board.repository} --comments\` one card with what its agents said.
 - Read every open card, and the last comments of the finished ones: "Next" there is what their agents propose, and "Friction" what their tools did wrong. Never write a card twice.
-- Open cards in Ideas are of three kinds. One with a \`card\` block was put aside: leave it. One whose first line starts with "Question: " waits for a person: leave it until a later comment answers, then do what the answer says. Any other one is a person's idea: complete it with \`gh issue edit\`, then run \`${command} move <number> Ready\` if the brief lets agents start it; if it does not, write your question as its first line, after "Question: ", and leave it there.
+- An issue with an \`accounts\` block is the settings of the accounts, not a card: leave it. Open cards in Ideas are of three kinds. One with a \`card\` block was put aside: leave it. One whose first line starts with "Question: " waits for a person: leave it until a later comment answers, then do what the answer says. Any other one is a person's idea: complete it with \`gh issue edit\`, then run \`${command} move <number> Ready\` if the brief lets agents start it; if it does not, write your question as its first line, after "Question: ", and leave it there.
 - Change nothing else on the board, unless the brief asks for it.
 
 # What a card is
