@@ -147,19 +147,22 @@ export const toSend = (r: CardRecord) => `Your work passed its review. Open its 
 - Wait up to two hours for its checks, and fix what you broke. Name other failures in "notes".
 - On an open one, resolve the conversations whose request is fully done (\`resolveReviewThread\`), and request a new review once none is left. If GitHub refuses, leave it.
 - Any change that is not reviewed yet: end with "done" before you push it.
+- Once all is pushed, post the answers you planned.
 - "notes" are shown on the card this time.
 
 If maintainers wrote something new:
 
 ${ANSWER}`;
 
-/** The same, for reviews of what other people opened. */
+/** The same, for reviews of what other people opened. Its first words tell `isPosting` what a saved record was asked. */
 export const toPost = `Your reviews were checked. Post them.
 
 - Skip those that are closed, merged, posted already or "Nothing to post". If there are new commits or comments, drop what is settled; before you approve, review the new code.
 - Post each as one review, with its verdict as the \`event\`, on the commit you checked: \`gh api repos/<owner>/<name>/pulls/<number>/reviews\`. Findings go on their lines, the rest in the body, only the text above the \`---\`. If GitHub refuses the verdict, use \`COMMENT\`.
 - If more than a finding has to change, do not post that one: change its file, commit, and end with "done". It is checked again.
-- "notes" are shown on the card: for each number, the link of the review with \`#pullrequestreview-\` and its verdict, or "Nothing to post" and why. Include earlier turns.`;
+- "notes" are shown on the card: for each one, such as #12, the link of the review with \`#pullrequestreview-\` and its verdict, or "Nothing to post" and why. Include earlier turns.`;
+
+export const isPosting = (r: CardRecord) => !!r.asked?.startsWith("Your reviews were checked");
 
 export const stalePrompt = (r: CardRecord) => `Your earlier work is merged as \`${r.merged}\`. Run \`git fetch --prune\`, move only what is newer with \`git rebase --onto\` the remote's default branch \`${r.passed}\`, and run the tests. Push that branch alone with \`--force-with-lease\`, and open a new draft pull request. ${CHECKS}`;
 
@@ -210,11 +213,15 @@ Fix what is right${house.reviews.length ? "" : ", with a test where one can show
 
 export const morePrompt = "Go on with what is left of the card.";
 
-export const reviewAgainPrompt = (r: CardRecord, answer: string, house: House, afterMerge: boolean) => `The author answered:
+export const reviewAgainPrompt = (card: Card | null, r: CardRecord, answer: string, house: House, afterMerge: boolean) => `The author answered:
 
 ${answer}
 
-Take the new work with \`git reset --hard ${r.reviewed ?? r.branch}\`. Check that your findings are settled, and review what is new.${afterMerge || house.sends ? ` Only \`git diff ${r.baseCommit}...HEAD\` is the author's work.` : ""}${house.sends && r.pull ? ` ${PLANNED}` : ""}${late(r)}
+Take the new work with \`git reset --hard ${r.reviewed ?? r.branch}\`. Check that your findings are settled, and review what is new.${afterMerge || house.sends ? ` Only \`git diff ${r.baseCommit}...HEAD\` is the author's work.` : ""}${house.sends && r.pull ? ` ${PLANNED}` : ""}${late(r)}${card ? `
+
+# The card changed: ${card.title}
+
+${card.body.trim()}` : ""}
 
 ${AGAIN}`;
 
@@ -223,7 +230,7 @@ export const resumePrompt = "Continue where you left off, then finish as you wer
 export const readyAgainPrompt = (card: Card, r: CardRecord, house: House, unchanged: boolean) => {
   if (r.role !== "work") return `Card #${card.number} was put back to Ready. Read it again with its comments, \`gh issue view ${card.url} --comments\`, then continue your review.${late(r)}\n\n${AGAIN}`;
   const merged = r.merged ? ` Your earlier work is merged, as \`${r.merged}\`. ${unchanged ? afresh(r.branch) : "Your branch holds newer work: go on from it."}` : "";
-  const push = house.lands ? ` Push your branch and open a draft pull request if none is open. ${CHECKS}` : house.reviews.length ? (r.asked === toPost ? "" : ` ${UNPOSTED}`) : house.sends ? ` ${LOCAL}` : "";
+  const push = house.lands ? ` Push your branch and open a draft pull request if none is open. ${CHECKS}` : house.reviews.length ? (isPosting(r) ? "" : ` ${UNPOSTED}`) : house.sends ? ` ${LOCAL}` : "";
   return [
     `Card #${card.number} was put back to Ready. Read it again with its comments, \`gh issue view ${card.url} --comments\`, and do all that is left.${merged}${push}`,
     ...(house.sends && r.pull ? [`Read also what the maintainers wrote on ${r.pull} since your last push.`, ...(r.asked?.includes(ASKED) ? [] : [r.asked?.includes(TALK) ? ASKED : ANSWER])] : []),

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { cardStatus } from "../src/dispatcher.ts";
-import { type House, rulesFor } from "../src/prompts.ts";
-import type { Column } from "../src/types.ts";
+import { type House, isPosting, rulesFor, toPost } from "../src/prompts.ts";
+import type { CardRecord, Column } from "../src/types.ts";
 import { at, CHANGES, DONE, fakes, PASS, RESET } from "./fakes.ts";
 
 const columns = (f: ReturnType<typeof fakes>) => f.cards.map((c) => c.column);
@@ -1588,7 +1588,7 @@ test("a review that changes before it is posted is checked again, and findings g
     await f.pass(3);
     assert.equal(f.column(1), "Working", column);
     assert.match(f.sent.at(-1)!.message, /put back to Ready[^]*Post them/);
-    assert.doesNotMatch(f.sent.at(-1)!.message, /post nothing: once/);
+    assert.doesNotMatch(f.sent.at(-1)!.message, /post nothing: you are asked/);
     assert.deepEqual(f.records()[0]!.reviews, [12, 15]);
     if (column === "To merge") await answer(f, "#1", "card-result", { ...DONE, status: "blocked" });
   }
@@ -3316,4 +3316,38 @@ test("an account without usage is told about when the only other one is off", as
   assert.equal(f.column(1), "Needs you");
   assert.match(f.comments.at(-1)!.text, /codex/);
   assert.doesNotMatch(f.comments.at(-1)!.text, /claude/);
+});
+
+test("a reviewer gets the card again only when it changed", async () => {
+  const f = fakes((c) => (c.reviewRounds = 3));
+  f.card(1);
+  await f.tick();
+  await answer(f, "#1", "card-result", DONE);
+  await answer(f, "Review", "card-review", CHANGES);
+  f.tips.set("card-1", "second");
+  await answer(f, "#1", "card-result", DONE);
+  assert.doesNotMatch(f.sent.at(-1)!.message, /The card changed/);
+  await answer(f, "Review", "card-review", CHANGES);
+  f.cards[0]!.body += "\nAlso read folders.";
+  f.tips.set("card-1", "third");
+  await answer(f, "#1", "card-result", DONE);
+  assert.match(f.sent.at(-1)!.message, /The card changed[^]*Also read folders/);
+});
+
+test("the card shows its pull request once", async () => {
+  const f = fakes();
+  f.card(1);
+  await f.tick();
+  const pullRequest = "https://github.com/o/r/pull/7";
+  f.tips.set("card-1", "first");
+  await answer(f, "#1", "card-result", { ...DONE, status: "more", pullRequest });
+  f.tips.set("card-1", "second");
+  await answer(f, "#1", "card-result", { ...DONE, pullRequest });
+  assert.equal(f.comments.filter((c) => c.text.includes(pullRequest)).length, 1);
+});
+
+test("a record saved with the earlier words is still one that posts its reviews", () => {
+  assert.ok(isPosting({ asked: "Your reviews were checked by another agent. Now post them, one after the other." } as CardRecord));
+  assert.ok(isPosting({ asked: toPost } as CardRecord));
+  assert.ok(!isPosting({ asked: "Fix this." } as CardRecord));
 });
