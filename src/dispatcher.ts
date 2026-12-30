@@ -778,10 +778,10 @@ export class Dispatcher {
 
   /** A reviewer whose week is over would keep the card for days: another one reviews it from the start. */
   private async reviewerGone(r: CardRecord, thread: Thread | undefined): Promise<boolean> {
-    if (r.role !== "review" || !thread || !this.weekIsOver(r.reviewAccount ?? "") || this.weekIsOver(this.reviewers(r)[0] ?? "")) return false;
+    if (r.role !== "review" || !thread || !this.weekIsOver(r.reviewAccount ?? "") || this.weekIsOver(this.reviewers(r)[0] ?? r.reviewAccount ?? "")) return false;
     const state = stateOf(thread, r.runId);
     if (r.pending ? r.pending.kind === "start" || r.pending.tried : state !== "limited" && !(state === "stopped" && r.held === thread.latestRunId)) return false;
-    this.p.log(`#${r.number} changes its reviewer: the week of ${r.reviewAccount} is over`);
+    this.p.log(`#${r.number} changes its reviewer: ${isOff(this.config.accounts[r.reviewAccount!]!) ? `${r.reviewAccount} is off` : `the week of ${r.reviewAccount} is over`}`);
     // Left alone, T3 would restart it at the reset, beside the new review.
     await this.p.t3.settle(thread);
     Object.assign(r, { reviewThreadId: null, slot: null, pending: null, held: null, retryAt: null });
@@ -958,10 +958,11 @@ export class Dispatcher {
   /** Says once, on the first card that waits for it, that an account gives no sign of life. */
   private tellSilence(): void {
     for (const [name, account] of Object.entries(this.config.accounts)) {
-      this.silent.set(name, this.snapshot.usage.has(account.instance) || isOff(account) ? 0 : (this.silent.get(name) ?? 0) + 1);
+      this.silent.set(name, this.snapshot.usage.has(account.instance) ? 0 : (this.silent.get(name) ?? 0) + 1);
     }
     const isSilent = (n: string) => this.silent.get(n)! >= TELL_QUIET;
-    const [number, names] = [...this.hoped].find(([, all]) => all.every(isSilent) && all.some((n) => this.silent.get(n) !== Infinity)) ?? [];
+    const hoped = [...this.hoped].map(([number, all]) => [number, all.filter((n) => !isOff(this.config.accounts[n]!))] as const);
+    const [number, names] = hoped.find(([, all]) => all.every(isSilent) && all.some((n) => this.silent.get(n) !== Infinity)) ?? [];
     if (!number || !names) return;
     for (const n of names) this.silent.set(n, Infinity);
     this.refuse(this.cards.get(number)!, `This card and those after it cannot start: ${noUsage(names)} Then put this one back in Ready.`);

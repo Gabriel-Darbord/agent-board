@@ -2896,3 +2896,28 @@ test("no account may do anything: a card waits, and nobody is asked", async () =
   await f.pass(2);
   assert.equal(f.started.at(-1)!.instance, "codex-1");
 });
+
+test("a review under way goes on in its thread after every account was off", async () => {
+  const f = fakes();
+  f.card(1, "accounts: claude");
+  await f.tick();
+  await answer(f, "#1", "card-result", DONE);
+  f.uses("claude: off\ncodex: off");
+  await f.pass(5);
+  assert.equal(f.titled("Review of #1").status, "interrupted");
+  f.uses("claude: cards\ncodex: cards");
+  await f.pass(2);
+  assert.equal(f.started.length, 2);
+  assert.equal(f.titled("Review of #1").status, "running");
+});
+
+test("an account without usage is told about when the only other one is off", async () => {
+  const f = fakes();
+  f.uses("claude: off");
+  f.usage.delete("codex-1");
+  f.card(1);
+  await f.pass(200);
+  assert.equal(f.column(1), "Needs you");
+  assert.match(f.comments.at(-1)!.text, /codex/);
+  assert.doesNotMatch(f.comments.at(-1)!.text, /claude/);
+});
