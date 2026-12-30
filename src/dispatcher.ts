@@ -451,11 +451,12 @@ export class Dispatcher {
     const spec = readSpec(card);
     if (!spec) return this.park(card, r, "Needs you", "The card cannot be read to choose another account.");
     const accounts = this.config.accounts;
-    const names = (spec.accounts.length ? spec.accounts : Object.keys(accounts)).filter((n) => {
+    const eligible = (spec.accounts.length ? spec.accounts : Object.keys(accounts)).filter((n) => {
       const a = accounts[n];
       return a && a.slots > 0 && !isOff(a) && a.weeklyMax !== 0 && !refused.has(a.instance);
     });
-    if (!names.length) return none();
+    if (!eligible.length) return none();
+    const names = spec.accounts.length ? eligible : this.authors(spec.model, eligible);
     const others = names.filter((n) => accounts[n]!.provider !== account?.provider);
     const next = this.config.paused ? null : this.pick(others, spec.model, "card") ?? this.pick(names, spec.model, "card");
     if (!next) return this.show(card, r, names.some((n) => !this.roomProblem(n, spec.model, "card")) ? "Working" : "Limited");
@@ -1169,8 +1170,7 @@ export class Dispatcher {
   }
 
   /** The accounts for new work: those kept for reviews only while no other has room. */
-  private authors(model: string | null): string[] {
-    const all = Object.keys(this.config.accounts);
+  private authors(model: string | null, all = Object.keys(this.config.accounts)): string[] {
     const first = all.filter((n) => !this.config.accounts[n]!.reviewer);
     return first.some((n) => !this.roomProblem(n, model, "card")) ? first : all;
   }

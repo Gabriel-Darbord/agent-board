@@ -2376,6 +2376,22 @@ test("a filter service outage follows the usual retry schedule", async () => {
   assert.equal(f.sent.length, 1);
 });
 
+test("a refused card uses a spare only after the remaining authors run out of room", async () => {
+  for (const full of [false, true]) {
+    const f = fakes((c) => {
+      c.accounts.claude2 = { ...c.accounts.claude!, instance: "claude-2" };
+      c.accounts.codex!.reviewer = true;
+    });
+    f.usage.set("claude-2", structuredClone(f.usage.get("claude-1")!));
+    f.card(1);
+    await f.tick();
+    if (full) f.usage.get("claude-2")![0]!.usedPercent = 100;
+    Object.assign(f.titled("#1"), flagged);
+    await f.tick();
+    assert.equal(f.configured[0]!.instance, full ? "codex-1" : "claude-2");
+  }
+});
+
 test("a refusal can go to a free account of the same provider when the other provider is busy", async () => {
   const f = fakes((c) => (c.accounts.codex2 = { ...c.accounts.codex!, instance: "codex-2" }));
   f.usage.set("codex-2", structuredClone(f.usage.get("codex-1")!));
