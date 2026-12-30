@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { byWeekEnd, noRoom } from "../src/accounts.ts";
-import { CARD_WORDS, checkLength, checkSpec, isElsewhere, machineOf, overlap, parseCard, readBlock, slug } from "../src/card.ts";
+import { checkSpec, isElsewhere, machineOf, overlap, parseCard, readBlock, slug } from "../src/card.ts";
 import { exec } from "../src/exec.ts";
 import { lock, readConfig } from "../src/files.ts";
 import { GUARD, plist, prepareCopy, sameFolder } from "../src/launchd.ts";
@@ -25,12 +25,6 @@ test("reads a card", () => {
   assert.throws(() => parseCard("nothing"), /no ```card block/);
   assert.throws(() => card("accounts: a"), /no `repo`/);
   assert.throws(() => card("repo: /x\ndepends: later"), /issue numbers/);
-});
-
-test("a planner's card is short, its block not counted", () => {
-  const block = `\`\`\`card\nrepo: /x\ntouches: ${"a, ".repeat(400)}b\n\`\`\``;
-  checkLength(`${"word ".repeat(CARD_WORDS)}\n${block}`);
-  assert.throws(() => checkLength(`${"word ".repeat(CARD_WORDS)}\n${block}\nmore`), /301 words, and 300 are the most/);
 });
 
 test("holds new work by the load of five minutes and by the battery", () => {
@@ -162,7 +156,7 @@ test("the example configuration is valid, and a wrong one says where", () => {
   fs.writeFileSync(file, JSON.stringify(config));
   assert.equal(readConfig(file).rules, undefined);
   fs.writeFileSync(path.join(path.dirname(file), "here.md"), "On this computer.");
-  for (const [rules, text] of [["brief.md", "Take the best idea."], [["brief.md", "here.md"], "Take the best idea.\nOn this computer."]] as const) {
+  for (const [rules, text] of [["brief.md", "Take the best idea."], [["brief.md", "here.md"], "Take the best idea.\n# all\nOn this computer."]] as const) {
     fs.writeFileSync(file, JSON.stringify({ ...config, rules }));
     assert.equal(readConfig(file).rules, text);
   }

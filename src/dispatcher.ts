@@ -626,7 +626,8 @@ export class Dispatcher {
     if (since && "base" in since) Object.assign(r, { baseCommit: since.base, merged: null });
     // It may have brought the default branch in, which is not its own work.
     if (house.sends) r.baseCommit = (await this.p.git.start(r.repo, thread.worktree!, r.base).catch(() => null)) ?? r.baseCommit;
-    this.tell(r, `**Work done by ${r.account}${pullOf(result) ? "" : `, on \`${r.branch}\``}.** ${brief(result)}${links}`);
+    this.tell(r, `**Work done by ${r.account}${pullOf(result) ? "" : `, on \`${r.branch}\``}.** ${brief(result, r.shown)}${links}`);
+    r.shown = pullOf(result) ?? r.shown;
     this.recovered(r);
     // Work nobody reviewed waits for a person.
     if (this.config.reviewRounds <= 0) return house.reviews.length ? this.park(card, r, "Needs you", unposted(r)) : this.park(card, r, "To merge", null);
@@ -636,7 +637,7 @@ export class Dispatcher {
     // Records saved before hadReview already name the commit of the previous review.
     r.hadReview ??= !!r.reviewed;
     Object.assign(r, { role: "review", slot: null, reports: [], reviewed: tip, passed: null, asked: null, answering: false, answered: r.findings ? `${r.findings}\n\nThe author answered:\n\n${answer}` : answer });
-    if (this.reviewerIsThere(r)) return this.say(card, r, prompts.reviewAgainPrompt(card, r, answer, house, since !== null), true);
+    if (this.reviewerIsThere(r)) return this.say(card, r, prompts.reviewAgainPrompt(r, answer, house, since !== null), true);
     r.reviewThreadId = null;
     this.save();
   }
@@ -656,7 +657,7 @@ export class Dispatcher {
     const merged = await this.p.git.landed(r.repo, r.branch, commit, r.base);
     if (!merged) return (await this.mergedBefore(card, r, commit)) ? undefined : this.hear(card, r, commit);
     r.close = true;
-    this.park(card, r, "Done", `**On the default branch**, as \`${merged}\`.`);
+    this.park(card, r, "Done", `**Merged** as \`${merged}\`.`);
   }
 
   /** Its maintainers can merge a pull request before its author sent what it did since. */
@@ -667,7 +668,7 @@ export class Dispatcher {
     const merged = await this.p.git.landed(r.repo, r.branch, r.passed, r.base);
     if (!merged) return false;
     r.told = key;
-    this.park(card, r, "Needs you", `**On the default branch**, as \`${merged}\`, without the newer commits of \`${r.branch}\`. Put the card in Done to leave them, or in Ready to have its author bring them in a new pull request.`);
+    this.park(card, r, "Needs you", `**Merged** as \`${merged}\`, without the newer commits of \`${r.branch}\`. Put the card in Done to leave them, or in Ready to have its author bring them in a new pull request.`);
     return true;
   }
 
@@ -819,7 +820,7 @@ export class Dispatcher {
     await this.p.git.deleteRemote(r.repo, r.branch, commit).catch((error: Error) => this.p.log(`#${r.number}: ${error.message}`));
     const open = await this.p.git.unprotected(r.repo).catch(() => null);
     r.close = true;
-    return this.park(card, r, "Done", `**On the default branch**, as \`${r.merged}\`${checks === "passed" ? ", with its checks passed" : ""}.${open ? `\n\nThat branch is not protected: \`agent-board protect ${open}\` gives it our ruleset.` : ""}`);
+    return this.park(card, r, "Done", `**Merged** as \`${r.merged}\`.${open ? `\n\nThat branch is not protected: \`agent-board protect ${open}\` gives it our ruleset.` : ""}`);
   }
 
   private async checksFailed(card: Card, r: CardRecord, failed: string[]): Promise<void> {
@@ -1549,10 +1550,10 @@ const isOf = (repository: string, names: string[]) => {
   return names.some((n) => [name, name.split("/")[0]].includes(n.toLowerCase()));
 };
 
-/** What people need, for the card. */
-function brief(result: Record<string, unknown>): string {
+/** What people need, for the card, without the pull request that it shows already. */
+function brief(result: Record<string, unknown>, shown: string | null = null): string {
   const pull = pullOf(result);
-  return `${result.summary ?? ""}${pull ? `\n\nPull request: ${pull}` : ""}${lines("Friction", result.friction)}${lines("Next", result.next)}`;
+  return `${result.summary ?? ""}${pull && pull !== shown ? `\n\nPull request: ${pull}` : ""}${lines("Friction", result.friction)}${lines("Next", result.next)}`;
 }
 
 const unposted = (r: CardRecord) => `Nobody posts these reviews: they are the files \`review-*.md\` on \`${r.branch}\`. Post those that are not there yet, then put the card in Done.`;

@@ -2,5 +2,7 @@
 - Every change of behaviour has a test that fails without it.
 - A commit has a short title and at most a paragraph.
 - Other agents work on this computer at the same time. Stop a process only by the number you got when you started it, and touch no folder that is not yours.
-- A repository that has its own `AGENTS.md` or `CONTRIBUTING.md`: these decide over the rules here.
-- In a repository of somebody else: one defect in one small pull request, and open nothing where work made with AI is refused.
+
+# others
+
+- One defect in one small pull request. Open nothing where work made with AI is refused.

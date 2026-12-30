@@ -6,7 +6,7 @@ import { text } from "node:stream/consumers";
 import { exhausted, isOff, noRoom } from "../src/accounts.ts";
 import { GitHubBoard } from "../src/board.ts";
 import { cardStatus, Dispatcher } from "../src/dispatcher.ts";
-import { checkLength, checkSpec, isElsewhere, parseCard } from "../src/card.ts";
+import { checkSpec, isElsewhere, parseCard } from "../src/card.ts";
 import { exec } from "../src/exec.ts";
 import { FileStore, holderOf, lock, readConfig } from "../src/files.ts";
 import { realGit } from "../src/git.ts";
@@ -73,7 +73,6 @@ const commands: Record<string, () => Promise<void>> = {
     if ((column !== "Ready" && column !== "Ideas") || !title?.trim()) throw new Error('usage: agent-board add Ready|Ideas "<title>" < body.md');
     const body = await text(process.stdin);
     if (!body.trim()) throw new Error("the body of the card is read from the standard input, and it is empty");
-    checkLength(body);
     const board = new GitHubBoard(config().board);
     if (column === "Ready") await ready(body, board);
     else if (!/^Question: /.test(body.trim())) throw new Error('a card for Ideas starts with the line "Question: …", which a person answers');

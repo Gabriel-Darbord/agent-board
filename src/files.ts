@@ -27,7 +27,7 @@ export function readConfig(file: string): Config {
   if (c.lands !== undefined && !owners(c.lands)) problem("`lands` is a list of owners or owner/name on GitHub");
   if (c.sends !== undefined && c.sends !== true && !owners(c.sends)) problem("`sends` is a list of owners or owner/name on GitHub, or true");
   const read = (name: string) => fs.readFileSync(path.resolve(path.dirname(file), name), "utf8");
-  if (rules?.length) c.rules = [rules].flat().map(read).join("\n");
+  if (rules?.length) c.rules = [rules].flat().map(read).join("\n# all\n");
   if (c.planner) {
     if (!c.planner.folder || !c.planner.brief) problem("`planner` needs a `folder` and a `brief`");
     const { hours } = c.planner;

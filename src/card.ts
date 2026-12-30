@@ -75,15 +75,6 @@ export function slug(title: string): string {
   return name;
 }
 
-/** The longest body, in words, of a card that a planner writes: people read the board. */
-export const CARD_WORDS = 300;
-
-/** Throws when the body, without its block, is longer than that. */
-export function checkLength(body: string): void {
-  const words = body.replace(/```card\r?\n[\s\S]*?```/, "").match(/\S+/g)?.length ?? 0;
-  if (words > CARD_WORDS) throw new Error(`the card has ${words} words, and ${CARD_WORDS} are the most: keep the goal, the parts, the check that decides, and what an agent could not find by itself`);
-}
-
 /** Throws when no account of the configuration can take this card. */
 export function checkSpec(spec: CardSpec, config: Config): void {
   const unknown = spec.accounts.find((a) => !config.accounts[a]);
