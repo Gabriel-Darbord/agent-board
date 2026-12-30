@@ -424,6 +424,7 @@ test("the board says how each account is used, line by line", () => {
   assert.equal(useOf(withUses(config, "```accounts\nclaude: spare, keep 0%\n```").config.accounts.claude!), "spare, keep 0%");
   assert.equal(useOf(withUses(config, "```accounts\nclaude: off, keep 0%\n```").config.accounts.claude!), "off");
   assert.equal(withUses(config, null).config, config);
+  assert.equal(useOf(withUses(config, "```accounts\nclaude: off").config.accounts.claude!), "off", "without its last fence");
 });
 
 test("a line that cannot be read is told, and the others count", () => {
@@ -432,7 +433,7 @@ test("a line that cannot be read is told, and the others count", () => {
   assert.equal(c.accounts.claude, config.accounts.claude);
   assert.equal(c.accounts.codex!.reviewer, true);
   assert.equal(problems.length, 4);
-  assert.match(problems.join("\n"), /`claude: card` cannot be read[^]*second line[^]*keep 101%` cannot be read[^]*no account is called `toString`: there are `claude`, `codex`/);
+  assert.match(problems.join("\n"), /`claude: card` cannot be read[^]*second line[^]*keep 101%` cannot be read[^]*`config\.json` has no account `toString`, only `claude`, `codex`/);
 });
 
 test("the issue of the accounts is an open one with the block, and never a card that quotes it", () => {
@@ -451,12 +452,12 @@ test("one command writes the use of an account, and leaves the rest of the issue
   const { config } = fakes();
   const lines = (body: string) => /```accounts\n([^]*?)\n```/.exec(body)![1]!.split("\n");
   const first = changeUse(config, null, "codex", "reviews", undefined);
-  assert.deepEqual(lines(first), ["claude: cards, keep 10%", "codex: reviews, keep 10%"]);
+  assert.deepEqual(lines(first), ["codex: reviews, keep 10%"], "nothing changes for the others");
   assert.deepEqual(parseUses(first).problems, []);
   const off = changeUse(config, `$& before\n${first}after`, "claude", "off", undefined);
-  assert.deepEqual(lines(off), ["claude: off, keep 10%", "codex: reviews, keep 10%"]);
+  assert.deepEqual(lines(off), ["codex: reviews, keep 10%", "claude: off, keep 10%"]);
   assert.match(off, /^\$& before\n[^]*after$/);
-  assert.deepEqual(lines(changeUse(config, off, "claude", "cards", "25%")), ["claude: cards, keep 25%", "codex: reviews, keep 10%"]);
+  assert.deepEqual(lines(changeUse(config, off, "claude", "cards", "25%")), ["codex: reviews, keep 10%", "claude: cards, keep 25%"]);
   assert.deepEqual(lines(changeUse(config, "```accounts\nclaude: cadrs\n```", "claude", "spare", "0")), ["claude: spare, keep 0%"], "it repairs a line");
   assert.deepEqual(lines(changeUse(config, "```accounts\n```", "claude", "cards", undefined)), ["claude: cards, keep 10%"]);
   assert.throws(() => changeUse(config, null, "cody", "cards", undefined), /no account is called cody: there are claude, codex/);

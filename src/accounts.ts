@@ -14,6 +14,7 @@ export const isOff = (account: AccountConfig) => account.weeklyReserve >= 100;
 /** Why nothing new may start on this account, or null when it has room. A new card needs more room than a review: what is left of the week has to finish it. */
 export function noRoom(account: AccountConfig, model: string, usage: Usage, now: number, what: "card" | "review"): string | null {
   if (isOff(account)) return "it is off";
+  if (what === "card" && account.weeklyMax === 0) return "it only reviews";
   const windows = windowsOf(account, model, usage);
   if (!windows.length) return "T3 reports no usage for it";
   for (const w of windows) {

@@ -134,7 +134,7 @@ export class Dispatcher {
   /** The issue that says how the accounts are used, and what is wrong with it. */
   private uses: Card | null = null;
   private misread: string[] = [];
-  private readonly told = { uses: "", problems: "" };
+  private readonly told: { uses: string; problems: string | null; error: string } = { uses: "", problems: null, error: "" };
   /** Holds new cards and planning sessions; what has started goes on, reviews included. */
   private machine: string | null = null;
   private updatedAt = -Infinity;
@@ -166,7 +166,9 @@ export class Dispatcher {
   /** One look at T3 and at the board, and what follows from it. Nothing changes when either is down. */
   async tick(): Promise<void> {
     await this.look();
-    await this.tellUses().catch((error: Error) => this.p.log(`accounts: ${error.message}`));
+    const untold = await this.tellUses().then(() => "", (error: Error) => error.message);
+    if (untold && untold !== this.told.error) this.p.log(`accounts: ${untold}`);
+    this.told.error = untold;
     const going = new Set(this.records.filter(this.isGoing));
     for (const r of [...this.records]) await this.guarded(r, () => (going.has(r) ? this.handOver(r) : this.follow(r)));
     // Before any new card, those already started that wait for a slot.
@@ -211,8 +213,9 @@ export class Dispatcher {
     if (problems === this.told.problems) return;
     if (problems && !this.config.machine) {
       const text = `These lines are not followed. Without a line, the settings of each computer count.\n\n${problems}`;
-      // After a restart, it may be there already.
-      if (!(await this.p.board.hasComment(this.uses!, text, new Date(this.now() - CLOSED_AFTER).toISOString()))) await this.p.board.comment(this.uses!, text);
+      // It may be there already: from before a restart, or from a try that did not say it worked.
+      const since = this.now() - (this.told.problems === null ? 30 * CLOSED_AFTER : 10 * MINUTE);
+      if (!(await this.p.board.hasComment(this.uses!, text, new Date(since).toISOString()))) await this.p.board.comment(this.uses!, text);
     }
     this.told.problems = problems;
   }
@@ -749,7 +752,7 @@ export class Dispatcher {
 
   /** The accounts with slots here. After one failed at this review, those of another provider, or else the others, while their week lasts. */
   private mayReview(r: CardRecord): string[] {
-    const names = Object.keys(this.config.accounts).filter((n) => this.config.accounts[n]!.slots > 0);
+    const names = Object.keys(this.config.accounts).filter((n) => this.config.accounts[n]!.slots > 0 && !isOff(this.config.accounts[n]!));
     const failed = this.config.accounts[r.failedReviewer ?? ""];
     if (!failed) return names;
     const others = names.filter((n) => n !== r.failedReviewer);
@@ -775,7 +778,7 @@ export class Dispatcher {
 
   /** A reviewer whose week is over would keep the card for days: another one reviews it from the start. */
   private async reviewerGone(r: CardRecord, thread: Thread | undefined): Promise<boolean> {
-    if (r.role !== "review" || !thread || !this.weekIsOver(r.reviewAccount ?? "") || this.weekIsOver(this.reviewers(r)[0]!)) return false;
+    if (r.role !== "review" || !thread || !this.weekIsOver(r.reviewAccount ?? "") || this.weekIsOver(this.reviewers(r)[0] ?? "")) return false;
     const state = stateOf(thread, r.runId);
     if (r.pending ? r.pending.kind === "start" || r.pending.tried : state !== "limited" && !(state === "stopped" && r.held === thread.latestRunId)) return false;
     this.p.log(`#${r.number} changes its reviewer: the week of ${r.reviewAccount} is over`);
@@ -817,7 +820,7 @@ export class Dispatcher {
       Object.assign(r, { reviewAccount: name, slot: name, quiet: 0, pending: { kind: "start", title: `Review of #${r.number}: ${card.title}`, at: this.stamp() } });
       return this.deliver(card, r);
     }
-    if (candidates.every((n) => !this.snapshot.usage.has(this.config.accounts[n]!.instance))) {
+    if (candidates.length && candidates.every((n) => !this.snapshot.usage.has(this.config.accounts[n]!.instance))) {
       if (++r.quiet >= TELL_QUIET) {
         this.tellOnce(r, "no usage", `The review cannot start: ${noUsage(candidates)}`);
         return this.show(card, r, "Needs you");
@@ -879,7 +882,7 @@ export class Dispatcher {
         // It started already, so the reserve does not concern it. A review waits for its slot by itself.
         const taken = chosen.map((c) => c.account);
         if (again.role === "review" || (this.hasSlot(again.account, taken) && !this.isExhausted(again))) go(again.account, again.model);
-        else this.waiting.set(card.number, `${again.account}: ${this.isExhausted(again) ? "limit reached" : this.crowded(again.account)}`);
+        else this.waiting.set(card.number, `${again.account}: ${isOff(this.config.accounts[again.account]!) ? "it is off" : this.isExhausted(again) ? "limit reached" : this.crowded(again.account)}`);
       } else if (this.machine) this.waiting.set(card.number, this.machine);
       else {
         const names = spec.accounts.length ? spec.accounts : this.authors(spec.model);
@@ -955,7 +958,7 @@ export class Dispatcher {
   /** Says once, on the first card that waits for it, that an account gives no sign of life. */
   private tellSilence(): void {
     for (const [name, account] of Object.entries(this.config.accounts)) {
-      this.silent.set(name, this.snapshot.usage.has(account.instance) ? 0 : (this.silent.get(name) ?? 0) + 1);
+      this.silent.set(name, this.snapshot.usage.has(account.instance) || isOff(account) ? 0 : (this.silent.get(name) ?? 0) + 1);
     }
     const isSilent = (n: string) => this.silent.get(n)! >= TELL_QUIET;
     const [number, names] = [...this.hoped].find(([, all]) => all.every(isSilent) && all.some((n) => this.silent.get(n) !== Infinity)) ?? [];
@@ -1006,7 +1009,8 @@ export class Dispatcher {
    * can be minutes old, so the limit must have been seen used up since the thread stopped.
    */
   private isRefilled(o: { full?: string | null }, thread: Thread, name: string, spent: boolean): boolean {
-    if (spent) o.full = thread.latestRunId;
+    const account = this.config.accounts[name];
+    if (spent && !(account && isOff(account))) o.full = thread.latestRunId;
     const reported = this.snapshot.usage.has(this.config.accounts[name]?.instance ?? "");
     return !spent && reported && o.full === thread.latestRunId && this.now() < Date.parse(thread.limitResetAt ?? "") - RESET_GRACE;
   }
@@ -1048,7 +1052,9 @@ export class Dispatcher {
   /** `taken` are the slots given out in this look. */
   private hasSlot(name: string, taken: string[] = []): boolean {
     const inUse = [...this.records.flatMap((r) => r.slot ?? []), ...taken, ...(this.plan && !this.plan.next ? [this.plan.account] : [])];
-    return inUse.length < this.config.maxThreads && inUse.filter((u) => u === name).length < this.config.accounts[name]!.slots;
+    // The agents of an account that is off have stopped: the others may take their place.
+    const running = inUse.filter((u) => u === name || !isOff(this.config.accounts[u] ?? this.config.accounts[name]!));
+    return running.length < this.config.maxThreads && inUse.filter((u) => u === name).length < this.config.accounts[name]!.slots;
   }
 
   /** The accounts for new work: those kept for reviews only while no other has room. */

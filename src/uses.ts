@@ -11,7 +11,8 @@ interface Line {
 
 /** No card starts in the last part of what an account may use of its week: what is left finishes those under way. */
 const FINISH = 10;
-const BLOCK = /```accounts[ \t]*\r?\n([\s\S]*?)```/;
+/** GitHub shows a block without its last fence too: it goes on to the end. */
+const BLOCK = /```accounts[ \t]*\r?\n([\s\S]*?)(?:```|$)/;
 const HOW = "a line reads `name: cards, keep 10%`, with `cards`, `spare`, `reviews` or `off`";
 
 /** The issue that says how the accounts are used, for every computer. A card that quotes such a block is still a card. */
@@ -40,7 +41,7 @@ export function withUses(config: Config, body: string | null): { config: Config;
   if (body === null) return { config, problems: [] };
   const { lines, problems } = parseUses(body);
   const accounts = Object.fromEntries(Object.entries(config.accounts).map(([name, a]) => [name, lines.has(name) ? used(a, lines.get(name)!) : a]));
-  for (const name of lines.keys()) if (!Object.hasOwn(config.accounts, name)) problems.push(`no account is called \`${name}\`: there are ${Object.keys(config.accounts).map((n) => `\`${n}\``).join(", ")}`);
+  for (const name of lines.keys()) if (!Object.hasOwn(config.accounts, name)) problems.push(`\`config.json\` has no account \`${name}\`, only ${Object.keys(config.accounts).map((n) => `\`${n}\``).join(", ")}`);
   return { config: { ...config, accounts }, problems };
 }
 
@@ -58,16 +59,15 @@ export function useOf(a: AccountConfig): string {
   return `${use}, keep ${a.weeklyReserve}%`;
 }
 
-/** The body of that issue with one line changed. Without a body, a new one: the other accounts keep what this computer does with them. */
+/** The body of that issue with one line changed. Without a body, a new one with that line alone. */
 export function changeUse(config: Config, body: string | null, name: string, use: string, keep: string | undefined): string {
   if (!Object.hasOwn(config.accounts, name)) throw new Error(`no account is called ${name}: there are ${Object.keys(config.accounts).join(", ")}`);
   const percent = keep === undefined ? null : /^(\d{1,3})%?$/.exec(keep)?.[1];
   if (!(USES as readonly string[]).includes(use) || percent === undefined || Number(percent) > 100) throw new Error(`usage: agent-board use <account> ${USES.join("|")} [<percentage of the week to keep>]`);
   if (body === null) {
-    const lines = Object.entries(config.accounts).map(([n, a]) => `${n}: ${useOf(a)}`);
-    body = `How the board uses each account, on every computer. Change a line here, or run \`agent-board use\`; it counts within a minute.\n\n- \`cards\`: works on cards and reviews.\n- \`spare\`: the same, but takes a card only when no other account has room.\n- \`reviews\`: only reviews.\n- \`off\`: nothing. Its agents stop, and go on once it is used again.\n- \`keep 10%\`: the board never uses the last 10% of its week.\n\n\`\`\`accounts\n${lines.join("\n")}\n\`\`\`\n`;
+    body = `How the board uses each account, on every computer. Change a line here, or run \`agent-board use\`; it counts within a minute. An account without a line follows \`config.json\`.\n\n- \`cards\`: works on cards and reviews.\n- \`spare\`: the same, but takes a card only when no other account has room.\n- \`reviews\`: only reviews.\n- \`off\`: nothing. Its agents stop, and go on once it is used again.\n- \`keep 10%\`: the board never uses the last 10% of its week.\n\n\`\`\`accounts\n\`\`\`\n`;
   }
-  const kept = parseUses(body).lines.get(name)?.keep ?? config.accounts[name]!.weeklyReserve;
+  const kept = parseUses(body).lines.get(name)?.keep ?? Math.round(config.accounts[name]!.weeklyReserve);
   const line = `${name}: ${use}, keep ${percent ?? kept}%`;
   return body.replace(BLOCK, (_block, inside: string) => {
     const lines = inside.split(/\r?\n/).filter((l) => l.trim());

@@ -2185,7 +2185,7 @@ test("above its weekly line, an account starts no card, but goes on with those i
   f.card(2);
   await f.tick();
   assert.deepEqual(columns(f), ["Working", "Ready"]);
-  assert.match(f.dispatcher.waiting.get(2)!, /claude: weekly limit 85% used, new cards stop at 80%; codex: weekly limit 10% used, new cards stop at 0%/);
+  assert.match(f.dispatcher.waiting.get(2)!, /claude: weekly limit 85% used, new cards stop at 80%; codex: it only reviews/);
   f.finish(f.titled("#1"), "card-result", DONE);
   await f.tick();
   assert.equal(f.started[1]!.instance, "codex-1", "it reviews all the same");
@@ -2839,4 +2839,60 @@ test("an account kept as a spare plans cards only while no other has room", asyn
   f.uses("claude: reviews\ncodex: spare");
   await f.tick();
   assert.deepEqual(f.started.map((s) => s.instance), ["codex-1"]);
+});
+
+test("an account that is off is never waited for, whatever T3 reports of it", async () => {
+  const f = fakes((c) => (c.maxThreads = 1));
+  f.card(1, "accounts: claude");
+  await f.tick();
+  f.usage.set("claude-1", [f.usage.get("claude-1")![0]!]);
+  f.uses("claude: off");
+  f.card(2);
+  await f.pass(3);
+  assert.equal(f.titled("#1").status, "interrupted", "without a weekly window too");
+  assert.equal(f.titled("#2").status, "running", "it takes the place of the one that stopped");
+  f.usage.delete("claude-1");
+  f.card(3, "accounts: claude");
+  await answer(f, "#2", "card-result", DONE);
+  assert.equal(f.started.at(-1)!.instance, "codex-1", "it reviews, and the other is not waited for");
+  await f.pass(200);
+  assert.equal(f.column(3), "Ready");
+});
+
+test("a review on an account that is off goes to another one", async () => {
+  const f = fakes();
+  f.card(1, "accounts: claude");
+  await f.tick();
+  await answer(f, "#1", "card-result", DONE);
+  assert.equal(f.started.at(-1)!.instance, "codex-1");
+  f.usage.set("codex-1", [f.usage.get("codex-1")![0]!]);
+  f.uses("codex: off");
+  await f.pass(5);
+  assert.equal(f.started.at(-1)!.instance, "claude-1");
+});
+
+test("an account switched off and on does not look refilled", async () => {
+  const f = fakes();
+  f.card(1, "accounts: claude");
+  await f.tick();
+  f.limit(f.titled("#1"), "claude-1");
+  f.usage.get("claude-1")![0]!.usedPercent = 97;
+  f.uses("claude: off");
+  await f.pass(3);
+  f.uses("claude: cards");
+  await f.pass(3);
+  assert.equal(f.sent.length, 0);
+});
+
+test("no account may do anything: a card waits, and nobody is asked", async () => {
+  const f = fakes();
+  f.card(1, "accounts: claude");
+  await f.tick();
+  f.finish(f.titled("#1"), "card-result", DONE);
+  f.uses("claude: off\ncodex: off");
+  await f.pass(200);
+  assert.equal(f.column(1), "Limited");
+  f.uses("claude: off\ncodex: reviews");
+  await f.pass(2);
+  assert.equal(f.started.at(-1)!.instance, "codex-1");
 });

@@ -27,7 +27,7 @@ agent-board use claude off          # its agents stop, and go on once it is used
 agent-board use                     # how each one is used, and what is left of it
 ```
 
-The first change creates the issue, in Ideas. You can also edit it on GitHub, from a
+The first change creates the issue, in Ideas, with that line alone. You can also edit it on GitHub, from a
 phone for instance. It has one line for each account:
 
 ````
