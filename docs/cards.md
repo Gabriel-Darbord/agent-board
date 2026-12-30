@@ -103,6 +103,9 @@ run a branch yourself.
    the dispatcher closes the issue. Close it yourself for a squash outside GitHub,
    or when `origin` is a fork.
 
+While a card waits in *To merge* or *Ideas*, its threads are settled in T3 Code.
+They come back when their agent has something to do.
+
 The comments on the card are short: what the work brings, what a review found,
 which tool failed, and what could come next. The checks and the evidence are in
 the T3 threads.

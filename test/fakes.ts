@@ -33,7 +33,7 @@ export function fakes(change: (c: Config) => void = () => {}) {
   const started: { title: string; instance: string; base: string; branch: string; message: string }[] = [];
   /** Makes the next call fail, before or after it took effect. */
   type When = "before" | "after" | null;
-  const trouble: { start: When; send: When; interrupt: When; comment: When; move: number; reply: boolean; refresh: boolean } = { start: null, send: null, interrupt: null, comment: null, move: 0, reply: false, refresh: false };
+  const trouble: { start: When; send: When; interrupt: When; comment: When; move: number; reply: boolean; refresh: boolean; settle: boolean } = { start: null, send: null, interrupt: null, comment: null, move: 0, reply: false, refresh: false, settle: false };
   const settled: string[] = [];
   /** The accounts whose usage T3 was asked to read again. */
   const refreshed: string[] = [];
@@ -101,6 +101,7 @@ export function fakes(change: (c: Config) => void = () => {}) {
       if (trouble.interrupt === "after") throw new Error("timed out");
     },
     async settle({ id }) {
+      if (trouble.settle) throw new Error("T3 said no");
       settled.push(threads.get(id)!.title);
       // T3 does not restart it at the reset any more.
       threads.get(id)!.limitResetAt = null;

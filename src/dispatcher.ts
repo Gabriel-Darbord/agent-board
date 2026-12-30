@@ -135,6 +135,8 @@ export class Dispatcher {
   private updatedAt = -Infinity;
   /** When the open pull request of a card was last looked at. */
   private readonly listened = new Map<number, number>();
+  /** The cards whose threads T3 refused to put away. It is said once. */
+  private readonly kept = new Set<number>();
   /** When each other computer was last woken, and for which cards. */
   private readonly woken = new Map<string, { at: number; cards: Set<number> }>();
   private readonly closed = new Set<number>();
@@ -291,13 +293,14 @@ export class Dispatcher {
     }
     if (moved === "Ideas") {
       // Its thread is kept, so that Ready goes on with it instead of starting a second one.
-      Object.assign(r, { parked: true, slot: null, pending: null, landing: false, close: false, column: "Ideas", placed: "Ideas" });
+      Object.assign(r, { parked: true, away: false, slot: null, pending: null, landing: false, close: false, column: "Ideas", placed: "Ideas" });
       this.p.log(`#${r.number} was put aside`);
       return this.save();
     }
     if (r.parked) {
       if (moved && !isGo(moved, r)) Object.assign(r, { column: moved, placed: moved });
       const answered = r.column === "Needs you" && ordinal(this.snapshot.threads.get(this.threadOf(r) ?? "")?.latestRunId ?? null) > ordinal(r.runId);
+      if (!answered && ["To merge", "Ideas"].includes(r.column) && card.column === r.column) await this.putAway(r);
       // Its maintainers can merge it while a question waits for a person.
       const waits = r.column === "To merge" || (r.column === "Needs you" && r.role === "work" && !!r.pull);
       if (!answered) return waits && card.column === r.column ? this.mergedByPerson(card, r) : this.save();
@@ -1250,7 +1253,7 @@ export class Dispatcher {
   /** Leaves the card to a person, and its slot to another card. */
   private park(card: Card, r: CardRecord, column: Column, comment: string | null): void {
     const runId = this.snapshot.threads.get(this.threadOf(r) ?? "")?.latestRunId ?? null;
-    Object.assign(r, { parked: true, slot: null, pending: null, landing: false, held: null, retryAt: null, runId });
+    Object.assign(r, { parked: true, away: false, slot: null, pending: null, landing: false, held: null, retryAt: null, runId });
     if (comment) this.tell(r, comment);
     this.show(card, r, column);
   }
@@ -1303,6 +1306,25 @@ export class Dispatcher {
       const thread = this.snapshot.threads.get(id ?? "");
       if (!thread || stateOf(thread, null) === "busy") continue;
       await this.p.t3.settle(thread).catch((error: Error) => this.p.log(`#${r.number}: ${error.message}`));
+    }
+  }
+
+  /** While a card waits for others, its threads leave the list of the active ones. The next message brings one back. */
+  private async putAway(r: CardRecord): Promise<void> {
+    if (r.away) return;
+    const threads = [r.threadId, r.reviewThreadId].flatMap((id) => this.snapshot.threads.get(id ?? "") ?? []);
+    // One that a limit stopped goes on at the reset, unless it is put away.
+    if (threads.some((t) => ["busy", "asks", "limited"].includes(stateOf(t, null)))) return;
+    // A person wrote there meanwhile, and wants to read the answer.
+    const own = (t: Thread) => t.id !== this.threadOf(r) || ordinal(t.latestRunId) <= ordinal(r.runId);
+    try {
+      for (const t of threads.filter(own)) await this.p.t3.settle(t);
+      r.away = true;
+      this.save();
+    } catch (error) {
+      // Tried again at the next look: T3 refuses while it compacts the thread.
+      if (!this.kept.has(r.number)) this.p.log(`#${r.number}: its threads are put away later: ${(error as Error).message}`);
+      this.kept.add(r.number);
     }
   }
 

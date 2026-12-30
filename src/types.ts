@@ -210,6 +210,8 @@ export interface CardRecord {
   pending: Pending | null;
   /** Nothing happens until a person moves the card, or its pull request does. */
   parked: boolean;
+  /** Its threads were put away since it is parked. Once only: one that a person writes in stays in sight. */
+  away?: boolean;
   /** Where the card belongs; where the board has it, as far as the dispatcher knows; and before that. */
   column: Column;
   placed: Column | null;
