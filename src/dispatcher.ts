@@ -135,6 +135,8 @@ export class Dispatcher {
   private updatedAt = -Infinity;
   /** When the open pull request of a card was last looked at. */
   private readonly listened = new Map<number, number>();
+  /** The cards whose threads T3 refused to put away. It is said once. */
+  private readonly kept = new Set<number>();
   /** When each other computer was last woken, and for which cards. */
   private readonly woken = new Map<string, { at: number; cards: Set<number> }>();
   private readonly closed = new Set<number>();
@@ -1309,11 +1311,21 @@ export class Dispatcher {
 
   /** While a card waits for others, its threads leave the list of the active ones. The next message brings one back. */
   private async putAway(r: CardRecord): Promise<void> {
-    const states = [r.threadId, r.reviewThreadId].map((id) => stateOf(this.snapshot.threads.get(id ?? ""), null));
-    if (r.away || states.some((s) => s === "busy" || s === "asks")) return;
-    r.away = true;
-    this.save();
-    await this.settle(r);
+    if (r.away) return;
+    const threads = [r.threadId, r.reviewThreadId].flatMap((id) => this.snapshot.threads.get(id ?? "") ?? []);
+    // One that a limit stopped goes on at the reset, unless it is put away.
+    if (threads.some((t) => ["busy", "asks", "limited"].includes(stateOf(t, null)))) return;
+    // A person wrote there meanwhile, and wants to read the answer.
+    const own = (t: Thread) => t.id !== this.threadOf(r) || ordinal(t.latestRunId) <= ordinal(r.runId);
+    try {
+      for (const t of threads.filter(own)) await this.p.t3.settle(t);
+      r.away = true;
+      this.save();
+    } catch (error) {
+      // Tried again at the next look: T3 refuses while it compacts the thread.
+      if (!this.kept.has(r.number)) this.p.log(`#${r.number}: its threads are put away later: ${(error as Error).message}`);
+      this.kept.add(r.number);
+    }
   }
 
   private drop(r: CardRecord, why: string): void {

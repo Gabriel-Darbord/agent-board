@@ -1846,16 +1846,59 @@ test("a card merged by a person has its threads put away, but not one that still
   assert.deepEqual(f.settled, ["#1 Card 1"]);
 });
 
-test("the threads of a card that waits for its merge are put away once, and one that a person writes in stays in sight", async () => {
+const BOTH = ["#1 Card 1", "Review of #1: Card 1"];
+
+test("the threads of a card that waits for its merge are put away once for each wait", async () => {
   const f = await sent();
   await f.pass(3);
   assert.equal(f.column(1), "To merge");
-  assert.deepEqual(f.settled, ["#1 Card 1", "Review of #1: Card 1"]);
+  assert.deepEqual(f.settled, BOTH);
   f.write(f.titled("#1"));
   await f.pass(3);
   f.titled("#1").status = "completed";
   await f.pass(3);
+  assert.equal(f.settled.length, 2, "a person wrote there");
+  ask(f, `${PULL}#comment-1`);
+  await f.pass(20);
+  assert.equal(f.column(1), "Working");
   assert.equal(f.settled.length, 2);
+  await answer(f, "#1", "card-result", opened);
+  await f.pass(3);
+  assert.equal(f.column(1), "To merge");
+  assert.deepEqual(f.settled, [...BOTH, ...BOTH]);
+});
+
+test("a thread where a person writes before it is put away stays, and goes on after a limit", async () => {
+  for (const limited of [false, true]) {
+    const f = await sent();
+    f.write(f.titled("#1"));
+    await f.pass(3);
+    assert.deepEqual(f.settled, []);
+    if (limited) {
+      f.limit(f.titled("#1"), "codex-1");
+      await f.pass(3);
+      assert.deepEqual(f.settled, [], "T3 resumes it at the reset");
+      f.resume(f.titled("#1"));
+    }
+    f.titled("#1").status = "completed";
+    await f.pass(3);
+    assert.deepEqual(f.settled, ["Review of #1: Card 1"]);
+  }
+});
+
+test("a thread with a question stays, and a refusal of T3 is tried again and told once", async () => {
+  const f = await sent();
+  f.titled("Review").asks = true;
+  await f.pass(3);
+  assert.deepEqual(f.settled, []);
+  f.titled("Review").asks = false;
+  f.trouble.settle = true;
+  await f.pass(3);
+  assert.deepEqual(f.settled, []);
+  assert.equal(f.lines.filter((l) => l.includes("put away later")).length, 1);
+  f.trouble.settle = false;
+  await f.pass(3);
+  assert.deepEqual(f.settled, BOTH);
 });
 
 test("a card put aside keeps its thread in sight until its agent is done", async () => {
@@ -1868,6 +1911,15 @@ test("a card put aside keeps its thread in sight until its agent is done", async
   f.finish(f.titled("#1"), "card-result", DONE);
   await f.pass(3);
   assert.deepEqual(f.settled, ["#1 Card 1"]);
+  // Taken up again, then put aside again.
+  f.cards[0]!.column = "Ready";
+  await f.pass(3);
+  assert.equal(f.column(1), "Working");
+  f.cards[0]!.column = "Ideas";
+  await f.pass(3);
+  f.titled("#1").status = "completed";
+  await f.pass(3);
+  assert.deepEqual(f.settled, ["#1 Card 1", "#1 Card 1"]);
 });
 
 test("the rules of the board reach the author and the reviewer", async () => {
