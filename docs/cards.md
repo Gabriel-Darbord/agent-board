@@ -83,9 +83,10 @@ They still read the whole diff before running code from other people.
    instead. When a review fails twice in a row, it goes once to another account,
    of another provider if possible: some refuse to review network or security
    code. A later round waits 15 minutes for the reviewer that knows the work.
-3. Its findings go back to the author, `reviewRounds` times at most. Once the
-   work went back twice, only what users would meet, or what a fix broke, is a
-   finding.
+3. Its findings go back to the author, `reviewRounds` times at most. From the
+   second review on, only a wrong result, lost data, a regression, a failed
+   check or an earlier finding still open sends the work back. The reviewer
+   puts other useful observations under *Next* on the card.
 4. In a GitHub repository of the board's owner, or one that `lands` names in
    `config.json`, by its owner or as `owner/name`, the dispatcher then merges the
    pull request at the reviewed commit, once its workflows passed: one commit,

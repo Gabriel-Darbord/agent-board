@@ -16,16 +16,14 @@ const RESULT = `End your last message with this block, filled in:
 const REVIEW = `End your last message with this block, filled in:
 
 \`\`\`card-review
-{"verdict": "pass or changes", "summary": "a limit that a person must know, or empty", "friction": ["a tool that failed or misled you"], "findings": [{"title": "the problem in 12 words at most", "where": "file:line", "problem": "what goes wrong, and with which input", "evidence": "what you ran or read"}]}
+{"verdict": "pass or changes", "summary": "a limit that a person must know, or empty", "friction": ["a tool that failed or misled you"], "next": ["a useful follow-up that does not hold up the card"], "findings": [{"title": "the problem in 12 words at most", "where": "file:line", "problem": "what goes wrong, and with which input", "evidence": "what you ran or read"}]}
 \`\`\`
 
-"summary", "friction" and the titles go on the card, where people read many of them: 30 words at most for the summary, one sentence for each friction, and nothing about what you checked. "problem" and "evidence" go to the author alone: all it needs to see the problem again, and no more.`;
+"summary", "friction", "next" and the titles go on the card, where people read many of them: 30 words at most for the summary, one sentence for each friction, and nothing about what you checked. "problem" and "evidence" go to the author alone: all it needs to see the problem again, and no more.`;
 
-/** Reviewers always find something rarer. Without a bar that rises, work that is good enough never ends. */
-const late = (r: CardRecord) => (r.rounds < LATE ? "" : `
+const late = (r: CardRecord) => r.rounds === 0 ? "" : `
 
-This work already went back to its author ${r.rounds} times. From now on, a finding is only ${r.reviews?.length ? "an earlier one that is not settled, or a claim in a review that is wrong or that you could not see. Pass the rest." : 'an earlier one that is not settled, something a fix broke, lost data, or a fault that users would meet with ordinary input. Pass the rest, and name in "summary" the limit that matters most.'}`);
-const LATE = 2;
+From the second review on, request changes only for a wrong result, lost data, a regression, a failed check or an earlier finding still open.${r.reviews?.length ? " A wrong verdict or a claim you cannot verify counts as a wrong result." : ""} Put other useful observations in "next", outside "findings". If those are all you have, pass the work.`;
 
 /** Merged as one commit, the branch shares nothing with the default branch any more. */
 const afresh = (r: CardRecord) => `What comes next starts from there: run \`git fetch --prune\`, and put \`${r.branch}\` on the remote's default branch with \`git reset --hard\`. Then push that branch alone, with \`--force-with-lease\`, and open a new draft pull request. ${CHECKS}`;
@@ -240,7 +238,7 @@ ${rules(house)}${REVIEW}`;
 
 export const resumePrompt = "Continue where you left off, then finish as you were asked.";
 
-export const readyAgainPrompt = (card: Card, r: CardRecord, house: House, unchanged: boolean) => `Card #${card.number} was put back to Ready. Read it again with its latest comments, \`gh issue view ${card.url} --comments\`: it may ask for more than before. ${r.role === "work" ? `${r.merged ? `Your earlier work is merged, as \`${r.merged}\`. ${unchanged ? afresh(r) : "Your branch holds newer work: go on from it."} ` : ""}Do all of what is left, in this thread, and do not stop between its parts.${house.lands ? ` Push your branch and open a draft pull request if none is open. ${CHECKS} ${MERGED}` : house.reviews.length ? (r.asked === toPost ? "" : ` ${UNPOSTED}`) : house.sends ? ` ${LOCAL}` : ""}` : "Then continue your review."}
+export const readyAgainPrompt = (card: Card, r: CardRecord, house: House, unchanged: boolean) => `Card #${card.number} was put back to Ready. Read it again with its latest comments, \`gh issue view ${card.url} --comments\`: it may ask for more than before. ${r.role === "work" ? `${r.merged ? `Your earlier work is merged, as \`${r.merged}\`. ${unchanged ? afresh(r) : "Your branch holds newer work: go on from it."} ` : ""}Do all of what is left, in this thread, and do not stop between its parts.${house.lands ? ` Push your branch and open a draft pull request if none is open. ${CHECKS} ${MERGED}` : house.reviews.length ? (r.asked === toPost ? "" : ` ${UNPOSTED}`) : house.sends ? ` ${LOCAL}` : ""}` : `Then continue your review.${late(r)}`}
 ${r.role === "work" && house.sends && r.pull ? `
 # Your pull request
 

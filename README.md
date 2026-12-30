@@ -40,6 +40,8 @@ The board waits for CI and asks the author to fix failed checks. Run
 `agent-board status` to see which cards are waiting.
 
 Authors and reviewers search files first and read long logs from the end.
+From the second review on, only errors, data loss, regressions, failed checks
+or unresolved findings send work back. Other suggestions go under *Next*.
 
 ## Start
 

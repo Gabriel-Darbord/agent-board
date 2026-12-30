@@ -261,6 +261,7 @@ test("a second review goes to another account when the first reviewer is at a li
   f.config.paused = false;
   await f.tick();
   assert.deepEqual(f.started.slice(2).map((s) => [s.title, s.instance]), [["Review of #1: Card 1", "claude-1"]]);
+  assert.match(f.started[2]!.message, /From the second review on/);
   assert.match(f.started[2]!.message, /breaks on empty[^]*The author answered:\s+Did it/);
   assert.ok(f.settled.includes("Review of #1: Card 1"));
   f.clock.now = at(RESET);
@@ -1314,18 +1315,26 @@ test("with `sends` at true, work goes to any owner on GitHub, and stays here wit
   }
 });
 
-test("from the third review on, only what users would meet is a finding, also for a new reviewer", async () => {
-  const f = fakes((c) => (c.reviewRounds = 5));
-  f.card(1);
-  await f.tick();
-  const asked = () => [...f.started, ...f.sent].filter((m) => /card-review/.test(m.message)).map((m) => /with ordinary input/.test(m.message));
-  for (let i = 0; i < 2; i++) {
+test("from the second review, suggestions go on the card without another round", async () => {
+  for (const spec of ["", "review: 12"]) {
+    const f = fakes((c) => (c.reviewRounds = 5));
+    f.card(1, spec);
+    await f.tick();
     await answer(f, "#1", "card-result", DONE);
-    await answer(f, "Review", "card-review", CHANGES);
+    assert.doesNotMatch(f.started[1]!.message, /From the second review on/);
+    await answer(f, "Review", "card-review", { ...CHANGES, next: ["Add examples."] });
+    assert.match(f.comments.at(-1)!.text, /Next:\n- Add examples/);
+    assert.doesNotMatch(f.sent.at(-1)!.message, /Add examples/);
+    await answer(f, "#1", "card-result", DONE);
+    const prompt = f.sent.at(-1)!.message;
+    assert.match(prompt, /only for a wrong result, lost data, a regression, a failed check or an earlier finding still open/);
+    assert.match(prompt, /"next", outside "findings"/);
+    if (spec) assert.match(prompt, /wrong verdict/);
+    await answer(f, "Review", "card-review", { ...PASS, next: ["Measure speed."] });
+    assert.match(f.comments.at(-1)!.text, /Next:\n- Measure speed/);
+    assert.equal(f.records()[0]!.rounds, 1);
+    assert.equal(f.column(1), spec ? "Working" : "To merge");
   }
-  assert.deepEqual(asked(), [false, false]);
-  await answer(f, "#1", "card-result", DONE);
-  assert.deepEqual(asked(), [false, false, true]);
 });
 
 test("work that changed while it was sent is reviewed again, and sent again", async () => {

@@ -637,7 +637,7 @@ export class Dispatcher {
     const found = Array.isArray(review.findings) ? (review.findings as Record<string, unknown>[]) : [];
     const findings = found.map((f, i) => `${i + 1}. \`${f?.where ?? "?"}\`: ${f?.problem ?? ""}\n   Evidence: ${f?.evidence ?? "none"}`).join("\n");
     // The card has what was found; the author gets how to see it again.
-    const text = `**Review by ${r.reviewAccount}: ${review.verdict}.** ${review.summary ?? ""}`.trim() + (found.length ? `\n\n${found.map((f) => `- ${f?.title || f?.problem || "?"}`).join("\n")}` : "") + lines("Friction", review.friction);
+    const text = `**Review by ${r.reviewAccount}: ${review.verdict}.** ${review.summary ?? ""}`.trim() + (found.length ? `\n\n${found.map((f) => `- ${f?.title || f?.problem || "?"}`).join("\n")}` : "") + lines("Friction", review.friction) + lines("Next", review.next);
     const house = await this.house(r);
     const { lands } = house;
     // Without its author, or when it changes at each attempt, a person sends it.
