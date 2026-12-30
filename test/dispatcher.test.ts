@@ -1101,19 +1101,20 @@ test("the board waits for the reported commit without holding a slot or waking i
   assert.equal(f.column(1), "Done");
 });
 
-test("a failed check goes to the author once before review, with the names and the earlier report", async () => {
+test("a failed check goes to the author once before review and preserves the earlier report", async () => {
   const f = fakes();
   f.remote.owner = "o";
   f.remote.checks = "running";
   f.card(1);
   await f.tick();
-  await answer(f, "#1", "card-result", { ...DONE, notes: "First report" });
+  await answer(f, "#1", "card-result", { ...DONE, notes: "First report", next: ["Add a guide."] });
   f.remote.checks = { failed: ["Linux", "Windows"] };
   await f.pass(3);
   assert.equal(f.started.length, 1);
   assert.equal(f.sent.length, 1);
   assert.equal(f.sent[0]!.thread, f.titled("#1").id);
   assert.match(f.sent[0]!.message, /Linux, Windows/);
+  assert.match(f.comments.at(-1)!.text, /Next:\n- Add a guide/);
   assert.doesNotMatch(f.sent[0]!.message, /passed its review|Wait for the result/);
   f.remote.checks = "passed";
   f.tips.set("card-1", "fixed");
@@ -1121,6 +1122,25 @@ test("a failed check goes to the author once before review, with the names and t
   assert.equal(f.started[1]!.base, "fixed");
   assert.match(f.started[1]!.message, /First report/);
   assert.equal(f.records()[0]!.rounds, 0);
+});
+
+test("a new turn while checks run supersedes the saved report", async () => {
+  const f = fakes();
+  f.remote.owner = "o";
+  f.remote.checks = "running";
+  f.card(1);
+  await f.tick();
+  await answer(f, "#1", "card-result", { ...DONE, summary: "Old report" });
+  f.write(f.titled("#1"));
+  f.remote.checks = "passed";
+  await f.tick();
+  assert.equal(f.started.length, 1);
+  assert.equal(f.records()[0]!.slot, "claude");
+  f.tips.set("card-1", "second");
+  await answer(f, "#1", "card-result", { ...DONE, summary: "New report" });
+  assert.equal(f.started[1]!.base, "second");
+  assert.match(f.started[1]!.message, /New report/);
+  assert.doesNotMatch(f.started[1]!.message, /Old report/);
 });
 
 test("missing workflows or a missing pull request go back to the author before review", async () => {

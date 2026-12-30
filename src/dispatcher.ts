@@ -580,7 +580,9 @@ export class Dispatcher {
       r.checking = null;
       if (way.at !== "landed" && (typeof way.checks === "object" || way.checks === "none" || !way.pull)) {
         r.reports = [...(r.reports ?? []), summary];
-        return this.correct(card, r, typeof way.checks === "object" ? prompts.brokenPrompt({ ...r, merged: null }, way.checks.failed) : prompts.uncheckedPrompt(r));
+        // The next report covers the fix alone. Keep what the author said about this push.
+        this.tell(r, `**Checks sent back to ${r.account}.** ${brief(result)}`);
+        return this.correct(card, r, typeof way.checks === "object" ? prompts.brokenPrompt(r.branch, way.checks.failed) : prompts.uncheckedPrompt(r));
       }
     }
     if (since && "base" in since) Object.assign(r, { baseCommit: since.base, merged: null });
@@ -768,7 +770,7 @@ export class Dispatcher {
     if (typeof checks === "object") {
       if (r.rounds >= this.config.reviewRounds) return this.park(card, r, "Needs you", `These workflows still fail after ${r.rounds} rounds of fixes: ${checks.failed.join(", ")}.${r.merged ? ` The work is on the default branch, as \`${r.merged}\`.` : ""}`);
       r.rounds++;
-      return back(prompts.brokenPrompt(r, checks.failed), `These workflows failed on ${r.merged ? "the default branch" : "its last commit"}: ${checks.failed.join(", ")}. `);
+      return back(prompts.brokenPrompt(r.branch, checks.failed, r.merged), `These workflows failed on ${r.merged ? "the default branch" : "its last commit"}: ${checks.failed.join(", ")}. `);
     }
     if (way?.at === "behind") return back(prompts.rebasePrompt(r));
     if (this.waitForChecks(card, r, checks, r.merged ?? commit)) return;
