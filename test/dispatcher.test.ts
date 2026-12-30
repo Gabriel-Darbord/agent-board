@@ -1059,6 +1059,21 @@ async function answer(f: ReturnType<typeof fakes>, title: string, block: string,
 }
 const TIP = "tip of card-1";
 
+test("authors and reviewers read in parts, including when the card itself reviews a pull request", async () => {
+  for (const spec of ["", "review: 12"]) {
+    const f = fakes();
+    f.card(1, spec);
+    await f.tick();
+    await answer(f, "#1", "card-result", DONE);
+    assert.equal(f.started.length, 2);
+    for (const { message } of f.started) {
+      assert.match(message, /Search first, then read the relevant part/);
+      assert.match(message, /Send long logs to a file and read the end/);
+      if (spec) assert.match(message, /Read the whole diff before you run/);
+    }
+  }
+});
+
 test("the board waits for the reported commit without holding a slot or waking its author on success", async () => {
   const f = fakes((c) => (c.maxThreads = 1));
   f.remote.owner = "o";

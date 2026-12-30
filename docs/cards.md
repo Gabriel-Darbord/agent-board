@@ -65,6 +65,10 @@ run a branch yourself.
 
 ## From a card to a branch
 
+The prompts ask authors and reviewers to search first, then read the relevant
+part of each file. They save long logs to a file and read the end first.
+They still read the whole diff before running code from other people.
+
 1. The work runs in a T3 thread, in its own worktree and branch. The branch is
    named after what the card is about: `say-why-it-failed` for "Parser: say why
    it failed". An agent that stops with parts left is sent on with them in that

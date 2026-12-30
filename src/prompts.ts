@@ -42,7 +42,8 @@ export interface House {
   rules: string;
 }
 
-const rules = (house: House) => (house.rules.trim() ? `# Rules for every card\n\n${house.rules.trim()}\n\n` : "");
+const READ = "Search first, then read the relevant part of each file. Send long logs to a file and read the end first.";
+const rules = (house: House) => READ + "\n\n" + (house.rules.trim() ? `# Rules for every card\n\n${house.rules.trim()}\n\n` : "");
 
 /** A review is public, under the name of the account's owner, and somebody spends time on each line of it. */
 const REVIEWS = `- One file for each pull request, \`review-<number>.md\` at the root: the commit you reviewed, the verdict, the text to post, then after a line \`---\` how to see each finding again, for the agent that checks it. Commit them. This branch never leaves the computer.

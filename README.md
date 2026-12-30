@@ -39,6 +39,8 @@ In repositories where the board merges work, the author reports after pushing.
 The board waits for CI and asks the author to fix failed checks. Run
 `agent-board status` to see which cards are waiting.
 
+Authors and reviewers search files first and read long logs from the end.
+
 ## Start
 
 You need Node 24, a running T3 Code (tested with 0.1.17), and `gh` signed in with
