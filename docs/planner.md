@@ -13,7 +13,7 @@ can start. Then it decides whether to plan:
 
 ```mermaid
 flowchart TD
-    look["Every minute: start the cards that can start"] --> ready{{"Fewer than 3 cards<br/>left in Ready?"}}
+    look["Every minute: start the cards that can start"] --> ready{{"Fewer than 3 cards of this<br/>computer left in Ready?"}}
     ready -- no --> wait["Look again in a minute"]
     ready -- yes --> pause{{"Is the pause after the<br/>last planner over?"}}
     pause -- no --> dry{{"Is the board dry, and the last<br/>start at least 1 hour ago?"}}
@@ -33,8 +33,8 @@ The pause depends on how the last planner ended:
 | failed, or was stopped | 1 hour |
 
 The board is *dry* when the last planner wrote a card for Ready, and no card is left to
-start or under way on any computer. Cards at a usage limit do not count: they
-leave the other accounts idle.
+start or under way on this computer. Cards at a usage limit and those of other
+computers do not count: they leave accounts idle here.
 
 No planner starts while the board is paused, while another planner runs, or while
 the computer takes no new card: it is overloaded, its battery is low, or its

@@ -2638,18 +2638,29 @@ test("an idle account gets a planner, once, and its cards start when it is over"
   assert.equal(f.plans().length, 2, "its card is over, and nothing is left to do");
 });
 
-test("while a card runs, or waits for its start or runs on another computer, the planner waits its hours", async () => {
-  for (const [block, column] of [["accounts: claude", "Ready"], ["machine: pc", "Ready"], ["machine: pc", "Working"]] as const) {
+test("while a card runs here, the planner waits its hours", async () => {
+  const f = planned();
+  f.config.accounts.claude!.slots = 2;
+  await f.tick();
+  f.card(1, "accounts: claude");
+  f.titled("Plan cards").status = "completed";
+  await f.pass(200);
+  assert.equal(f.plans().length, 1);
+  await f.pass(60);
+  assert.equal(f.plans().length, 2);
+});
+
+test("a card that waits or runs on another computer does not keep the planner from an idle account here", async () => {
+  for (const column of ["Ready", "Working"] as const) {
     const f = planned();
-    f.config.accounts.claude!.slots = 2;
     f.config.machines = { pc: {} };
     await f.tick();
-    f.card(1, block, column);
+    f.card(1, "machine: pc", column);
     f.titled("Plan cards").status = "completed";
-    await f.pass(200);
-    assert.equal(f.plans().length, 1, `${block}, ${column}`);
-    await f.pass(60);
-    assert.equal(f.plans().length, 2, `${block}, ${column}`);
+    await f.pass(50);
+    assert.equal(f.plans().length, 1, column);
+    await f.pass(15);
+    assert.equal(f.plans().length, 2, column);
   }
 });
 
