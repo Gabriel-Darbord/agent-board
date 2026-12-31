@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Cards that wait or run on another computer no longer delay the planner while an account is idle on this one.
 - The board waits for checks before review in repositories where it merges work.
   Use `agent-board status` to see which commit is waiting.
 - A line of the accounts says how many agents work at once and where new cards stop:

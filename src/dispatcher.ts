@@ -1245,13 +1245,12 @@ export class Dispatcher {
     }
   }
 
-  /** The last session wrote cards, and on no computer is one left to start or under way. One at its limit leaves the other accounts idle. */
+  /** The last session wrote cards, and none is left to start or under way on this computer. One at its limit, or on another computer, leaves accounts idle here. */
   private isDry = (plan: Plan) =>
     plan.wrote === true &&
     this.now() - Date.parse(plan.at) >= PLAN_DRY &&
     this.records.every((r) => r.parked || r.column === "Limited") &&
-    !this.underWayElsewhere().some((c) => c.column === "Working") &&
-    ![...this.cards.values()].some((c) => c.open && c.column === "Ready" && !this.waitsForCards(c));
+    ![...this.cards.values()].some((c) => c.open && c.column === "Ready" && !this.isElsewhere(c) && !this.waitsForCards(c));
 
   private async followPlan(plan: Plan): Promise<void> {
     if (!plan.threadId) {
