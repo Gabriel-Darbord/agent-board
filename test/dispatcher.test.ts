@@ -2372,6 +2372,18 @@ test("a safety refusal changes the author in the same thread at once, even with 
   assert.equal(f.started[1]!.instance, "claude-1", "the refusal was for work, not review");
 });
 
+test("a refused card is finished by an account that takes no new card any more", async () => {
+  const f = fakes();
+  f.card(1);
+  await f.tick();
+  f.config.accounts.codex!.weeklyMax = 80;
+  f.usage.get("codex-1")![1]!.usedPercent = 85;
+  Object.assign(f.titled("#1"), flagged);
+  await f.tick();
+  assert.deepEqual(f.configured.map((c) => c.instance), ["codex-1"]);
+  assert.equal(f.column(1), "Working");
+});
+
 test("a safety refusal replaces a reviewer at once, without returning to accounts that refused", async () => {
   const f = fakes((c) => (c.maxThreads = 1));
   f.card(1, "accounts: claude");
