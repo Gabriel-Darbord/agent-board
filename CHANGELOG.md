@@ -4,7 +4,10 @@
 
 - The board waits for checks before review in repositories where it merges work.
   Use `agent-board status` to see which commit is waiting.
-- Work and review prompts ask agents to search files first and read the end of long logs.
+- The prompts are less than half as long, and later messages of a thread do not repeat them.
+- Rules can be for one kind of card only, under the headings `# ours`, `# others` and `# reviews`.
+- `agent-board add` no longer refuses a long card. The planner is asked to aim for 100 words.
+- Comments on a card show its pull request once.
 - From the second review on, reviewers put suggestions under *Next*. Only wrong
   results, data loss, regressions, failed checks and open findings delay a card.
 - A safety refusal sends work or a review to another eligible account immediately.

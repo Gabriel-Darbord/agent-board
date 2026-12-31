@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { cardStatus } from "../src/dispatcher.ts";
-import type { Column } from "../src/types.ts";
+import { type House, isPosting, rulesFor, toPost } from "../src/prompts.ts";
+import type { CardRecord, Column } from "../src/types.ts";
 import { at, CHANGES, DONE, fakes, PASS, RESET } from "./fakes.ts";
 
 const columns = (f: ReturnType<typeof fakes>) => f.cards.map((c) => c.column);
@@ -261,7 +262,7 @@ test("a second review goes to another account when the first reviewer is at a li
   f.config.paused = false;
   await f.tick();
   assert.deepEqual(f.started.slice(2).map((s) => [s.title, s.instance]), [["Review of #1: Card 1", "claude-1"]]);
-  assert.match(f.started[2]!.message, /From the second review on/);
+  assert.match(f.started[2]!.message, /This is not the first review/);
   assert.match(f.started[2]!.message, /breaks on empty[^]*The author answered:\s+Did it/);
   assert.ok(f.settled.includes("Review of #1: Card 1"));
   f.clock.now = at(RESET);
@@ -1068,9 +1069,8 @@ test("authors and reviewers read in parts, including when the card itself review
     await answer(f, "#1", "card-result", DONE);
     assert.equal(f.started.length, 2);
     for (const { message } of f.started) {
-      assert.match(message, /Search first, then read the relevant part/);
-      assert.match(message, /Send long logs to a file and read the end/);
-      if (spec) assert.match(message, /Read the whole diff before you run/);
+      assert.match(message, /Read the parts you need of files and logs/);
+      if (spec) assert.match(message, /read the whole diff first/);
     }
   }
 });
@@ -1081,7 +1081,7 @@ test("the board waits for the reported commit without holding a slot or waking i
   f.remote.checks = "none";
   f.card(1);
   await f.tick();
-  assert.match(f.started[0]!.message, /Do not watch the pull request or wait for CI/);
+  assert.match(f.started[0]!.message, /finish without waiting for CI/);
   await answer(f, "#1", "card-result", DONE);
   assert.match(cardStatus(f.records()[0]!), /waits for checks on tip of car$/);
   assert.equal(f.records()[0]!.slot, null);
@@ -1187,7 +1187,7 @@ test("a behind branch with no workflows gets a rebase before its first review", 
   f.tips.set("card-1", "rebased");
   await answer(f, "#1", "card-result", DONE);
   assert.equal(f.started[1]!.base, "rebased");
-  assert.doesNotMatch(f.started[1]!.message, /From the second review on/);
+  assert.doesNotMatch(f.started[1]!.message, /This is not the first review/);
 });
 
 test("a new turn while checks run supersedes the saved report", async () => {
@@ -1350,9 +1350,9 @@ test("once reviewed, work for a listed owner is sent there by its author, then w
     f.remote.owner = "pharo-project";
     f.config.sends = ["Pharo-Project"];
   });
-  assert.match(f.started[0]!.message, /open nothing: once your work is reviewed/);
+  assert.match(f.started[0]!.message, /open its pull request after the review/);
   assert.equal(f.column(1), "Working");
-  assert.match(f.sent.at(-1)!.message, /open the pull request/);
+  assert.match(f.sent.at(-1)!.message, /Open its pull request/);
   // Forgotten, then opened after a rebase that changed nothing.
   await answer(f, "#1", "card-result", DONE);
   assert.match(f.sent.at(-1)!.message, /names no pull request/);
@@ -1399,7 +1399,7 @@ test("with `sends` at true, work goes to any owner on GitHub, and stays here wit
       f.config.sends = true;
     });
     assert.equal(f.column(1), column);
-    assert.equal(/open the pull request/.test(f.sent.at(-1)?.message ?? ""), owner !== null);
+    assert.equal(/Open its pull request/.test(f.sent.at(-1)?.message ?? ""), owner !== null);
   }
 });
 
@@ -1414,7 +1414,7 @@ test("the second review is limited after a pass, even after Ready or a changed r
     f.tips.set("card-1", "different");
     await answer(f, "#1", "card-result", DONE);
     assert.equal(f.records()[0]!.rounds, 0);
-    assert.match(f.sent.at(-1)!.message, /From the second review on/);
+    assert.match(f.sent.at(-1)!.message, /This is not the first review/);
   }
 });
 
@@ -1424,14 +1424,14 @@ test("from the second review, suggestions go on the card without another round",
     f.card(1, spec);
     await f.tick();
     await answer(f, "#1", "card-result", DONE);
-    assert.doesNotMatch(f.started[1]!.message, /From the second review on/);
+    assert.doesNotMatch(f.started[1]!.message, /This is not the first review/);
     await answer(f, "Review", "card-review", { ...CHANGES, next: ["Add examples."] });
     assert.match(f.comments.at(-1)!.text, /Next:\n- Add examples/);
     assert.doesNotMatch(f.sent.at(-1)!.message, /Add examples/);
     await answer(f, "#1", "card-result", DONE);
     const prompt = f.sent.at(-1)!.message;
     assert.match(prompt, /only for a wrong result, lost data, a regression, a failed check or an earlier finding still open/);
-    assert.match(prompt, /"next", outside "findings"/);
+    assert.match(prompt, /The rest goes in "next"/);
     if (spec) assert.match(prompt, /wrong verdict/);
     await answer(f, "Review", "card-review", { ...PASS, next: ["Measure speed."] });
     assert.match(f.comments.at(-1)!.text, /Next:\n- Measure speed/);
@@ -1448,9 +1448,9 @@ test("work that changed while it was sent is reviewed again, and sent again", as
   const opened = { ...DONE, pullRequest: "https://github.com/pharo-project/pharo/pull/1" };
   f.tips.set("card-1", "resolved a conflict");
   await answer(f, "#1", "card-result", opened);
-  assert.match(f.sent.at(-1)!.message, /The author went on since your review/);
+  assert.match(f.sent.at(-1)!.message, /The author answered/);
   await answer(f, "Review", "card-review", PASS);
-  assert.match(f.sent.at(-1)!.message, /update it when it is open already/);
+  assert.match(f.sent.at(-1)!.message, /update the open one/);
   await answer(f, "#1", "card-result", opened);
   assert.equal(f.column(1), "To merge");
 });
@@ -1516,14 +1516,15 @@ test("what a maintainer writes brings the card back to its author, once, and the
   await f.pass(20);
   assert.equal(f.column(1), "Working");
   assert.equal(f.comments.at(-1)!.text, `Its maintainers wrote on ${PULL}:\n- ${PULL}#review-1`);
-  assert.match(f.sent.at(-1)!.message, /your turn again[^]*#review-1[^]*force a push[^]*Push nothing/);
+  assert.match(f.sent.at(-1)!.message, /#review-1[^]*force a push[^]*Push nothing/);
   assert.equal(f.started.length, 2, "the same thread goes on");
   f.tips.set("card-1", "what they asked for");
   await answer(f, "#1", "card-result", opened);
   await answer(f, "Review", "card-review", PASS);
-  assert.match(f.sent.at(-1)!.message, /update it when it is open already/);
+  assert.match(f.sent.at(-1)!.message, /update the open one/);
   await answer(f, "#1", "card-result", opened);
   assert.match(f.comments.at(-1)!.text, /^\*\*Pull request updated\*\*/);
+  assert.equal(f.comments.filter((c) => c.text.includes(`: ${PULL}`)).length, 1, "its link is shown once");
   const { length } = f.sent;
   await f.pass(60);
   assert.equal(f.column(1), "To merge");
@@ -1545,14 +1546,14 @@ test("reviews of what others opened are checked by another agent, posted by thei
       f.remote.owner = owner;
       f.config.sends = [];
     }, "review: #12, 15");
-    assert.match(f.started[0]!.message, /review pull requests[^]*#12, #15[^]*post nothing: once/);
-    assert.match(f.started[1]!.message, /Check reviews before they are posted[^]*#12, #15/);
+    assert.match(f.started[0]!.message, /Review these pull requests[^]*#12, #15[^]*post nothing: you are asked/);
+    assert.match(f.started[1]!.message, /Another agent wrote reviews[^]*#12, #15[^]*before they are posted/);
     // Both the agent that writes a review and the one that checks it know the verdicts, and it is posted with its own.
     for (const { message } of f.started) for (const verdict of ["REQUEST_CHANGES", "APPROVE", "COMMENT"]) assert.ok(message.includes(`\`${verdict}\`:`), verdict);
-    assert.match(f.sent.at(-1)!.message, /Now post them[^]*verdict of its file as the `event`/);
+    assert.match(f.sent.at(-1)!.message, /Post them[^]*its verdict as the `event`/);
     assert.equal(f.column(1), "Working");
     await answer(f, "#1", "card-result", { ...DONE, pullRequest: "https://github.com/pharo-project/pharo/pull/12", notes: "all good" });
-    assert.match(f.sent.at(-1)!.message, /do not say what became of #12, #15[^]*Now post them/);
+    assert.match(f.sent.at(-1)!.message, /do not say what became of #12, #15[^]*Post them/);
     await answer(f, "#1", "card-result", { ...DONE, notes: ["https://github.com/o/p/pull/12#pullrequestreview-9: a leak", "#15: closed"] });
     assert.equal(f.column(1), "Done");
     assert.match(f.comments.at(-1)!.text, /^\*\*Reviews done\.\*\*[^]*#pullrequestreview-9/);
@@ -1572,13 +1573,13 @@ test("a review that changes before it is posted is checked again, and findings g
   f.tips.set("card-1", "refuted one dropped");
   await answer(f, "#1", "card-result", DONE);
   await answer(f, "Review", "card-review", PASS);
-  assert.match(f.sent.at(-1)!.message, /Now post them/);
+  assert.match(f.sent.at(-1)!.message, /Post them/);
   f.tips.set("card-1", "the pull request moved");
   await answer(f, "#1", "card-result", { ...DONE, notes: "#12 is there" });
   assert.equal(f.column(1), "Working");
   assert.ok(f.comments.some((c) => /#12 is there/.test(c.text)));
   await answer(f, "Review", "card-review", PASS);
-  assert.match(f.sent.at(-1)!.message, /Now post them/);
+  assert.match(f.sent.at(-1)!.message, /Post them/);
   await answer(f, "#1", "card-result", { ...DONE, status: "blocked", notes: "#12 is posted" });
   assert.equal(f.column(1), "Needs you");
   assert.match(f.comments.at(-1)!.text, /Blocked[^]*#12 is posted/);
@@ -1587,8 +1588,8 @@ test("a review that changes before it is posted is checked again, and findings g
     f.cards[0]!.body = f.cards[0]!.body.replace(/review: .*/, "review: 12, 15");
     await f.pass(3);
     assert.equal(f.column(1), "Working", column);
-    assert.match(f.sent.at(-1)!.message, /put back to Ready[^]*Now post them/);
-    assert.doesNotMatch(f.sent.at(-1)!.message, /post nothing: once/);
+    assert.match(f.sent.at(-1)!.message, /put back to Ready[^]*Post them/);
+    assert.doesNotMatch(f.sent.at(-1)!.message, /post nothing: you are asked/);
     assert.deepEqual(f.records()[0]!.reviews, [12, 15]);
     if (column === "To merge") await answer(f, "#1", "card-result", { ...DONE, status: "blocked" });
   }
@@ -1687,7 +1688,7 @@ test("a conflict goes to the author, and its merge is pushed without a review wh
   f.remote.same = true;
   const { length } = f.started;
   await answer(f, "#1", "card-result", opened);
-  assert.match(f.sent.at(-1)!.message, /update it when it is open already/);
+  assert.match(f.sent.at(-1)!.message, /update the open one/);
   await answer(f, "#1", "card-result", opened);
   assert.equal(f.column(1), "To merge");
   assert.equal(f.started.length, length);
@@ -1847,7 +1848,7 @@ test("a card that waits for refused work does not start by itself", async () => 
 });
 
 test("what a review asked for reaches its author after a detour through Ideas or Needs you", async () => {
-  for (const [through, verdict, asked] of [["Ideas", CHANGES, /breaks on empty/], ["Needs you", CHANGES, /breaks on empty/], ["Ideas", PASS, /open the pull request/]] as const) {
+  for (const [through, verdict, asked] of [["Ideas", CHANGES, /breaks on empty/], ["Needs you", CHANGES, /breaks on empty/], ["Ideas", PASS, /Open its pull request/]] as const) {
     const f = await reviewed((f) => {
       f.remote.owner = "pharo-project";
       f.config.sends = ["pharo-project"];
@@ -1879,7 +1880,7 @@ test("the card gets what people need, and the agents get the rest", async () => 
   const done = { ...DONE, summary: "It reads empty files.", notes: "Kept the old name.", friction: ["`x` answered nothing."], next: ["Read folders."] };
   await answer(f, "#1", "card-result", done);
   assert.equal(f.comments.at(-1)!.text, "**Work done by claude, on `card-1`.** It reads empty files.\n\nFriction:\n- `x` answered nothing.\n\nNext:\n- Read folders.");
-  assert.match(f.started.at(-1)!.message, /# What the author says of it\n\nIt reads empty files\.\n\nNotes:\n- Kept the old name\./);
+  assert.match(f.started.at(-1)!.message, /# What the author says\n\nIt reads empty files\.\n\nNotes:\n- Kept the old name\./);
   await answer(f, "Review", "card-review", { verdict: "changes", summary: "", findings: [{ title: "It breaks on empty input", where: "a.ts:1", problem: "a long story", evidence: "ran it" }, { where: "b.ts:2", problem: "no title", evidence: "" }] });
   assert.equal(f.comments.at(-1)!.text, "**Review by codex: changes.**\n\n- It breaks on empty input\n- no title");
   assert.match(f.sent.at(-1)!.message, /1\. `a\.ts:1`: a long story\n {3}Evidence: ran it/);
@@ -1913,7 +1914,7 @@ test("a branch without checks, or without its pull request, is not merged", asyn
     const f = await reviewed();
     Object.assign(f.remote, change);
     await f.pass(12);
-    assert.match(f.sent.at(-1)!.message, /no open pull request that brings/);
+    assert.match(f.sent.at(-1)!.message, /no open pull request, or no workflow/);
     assert.deepEqual(f.remote.merged, []);
     Object.assign(f.remote, { checks: "passed", pull: 7 });
     await answer(f, "#1", "card-result", DONE);
@@ -2127,7 +2128,16 @@ test("the rules of the board reach the author and the reviewer", async () => {
   await f.tick();
   f.finish(f.titled("#1"), "card-result", DONE);
   await f.tick();
-  for (const s of f.started) assert.match(s.message, /Rules for every card\n\nWrite a README\./);
+  for (const s of f.started) assert.match(s.message, /# Rules\n[^#]*\nWrite a README\./);
+});
+
+test("a rule under a heading reaches only the cards of that kind", () => {
+  const rules = "Always.\n# ours\nChangelog.\n# others\nSmall.\n# reviews\nPolite.\n# all\n## Here\nWindows.";
+  const kept = (house: Partial<House>) => rulesFor({ lands: false, sends: false, reviews: [], rules, ...house });
+  assert.equal(kept({ lands: true }), "Always.\nChangelog.\n## Here\nWindows.");
+  assert.equal(kept({ sends: true }), "Always.\nSmall.\n## Here\nWindows.");
+  assert.equal(kept({ sends: true, reviews: [12] }), "Always.\nPolite.\n## Here\nWindows.");
+  assert.equal(kept({}), "Always.\nChangelog.\nSmall.\n## Here\nWindows.");
 });
 
 test("what an agent says when it stops with parts left reaches the issue and the reviewer, and has an end", async () => {
@@ -3307,4 +3317,56 @@ test("an account without usage is told about when the only other one is off", as
   assert.equal(f.column(1), "Needs you");
   assert.match(f.comments.at(-1)!.text, /codex/);
   assert.doesNotMatch(f.comments.at(-1)!.text, /claude/);
+});
+
+test("a reviewer gets the card again only when it changed", async () => {
+  const f = fakes((c) => (c.reviewRounds = 3));
+  f.card(1);
+  await f.tick();
+  await answer(f, "#1", "card-result", DONE);
+  await answer(f, "Review", "card-review", CHANGES);
+  f.tips.set("card-1", "second");
+  await answer(f, "#1", "card-result", DONE);
+  assert.doesNotMatch(f.sent.at(-1)!.message, /The card changed/);
+  await answer(f, "Review", "card-review", CHANGES);
+  f.cards[0]!.body += "\nAlso read folders.";
+  f.tips.set("card-1", "third");
+  await answer(f, "#1", "card-result", DONE);
+  assert.match(f.sent.at(-1)!.message, /The card changed[^]*Also read folders/);
+});
+
+test("a card that changed back since its reviewer read it from Ready is given again", async () => {
+  const f = fakes((c) => (c.reviewRounds = 3));
+  f.card(1);
+  await f.tick();
+  await answer(f, "#1", "card-result", DONE);
+  const { body } = f.cards[0]!;
+  while (f.column(1) !== "Needs you") await answer(f, "Review", "card-review", { verdict: "?" });
+  f.cards[0]!.body += "\nAlso read folders.";
+  f.cards[0]!.column = "Ready";
+  await f.pass(3);
+  assert.match(f.sent.at(-1)!.message, /put back to Ready[^]*continue your review/);
+  f.cards[0]!.body = body;
+  await answer(f, "Review", "card-review", CHANGES);
+  f.tips.set("card-1", "second");
+  await answer(f, "#1", "card-result", DONE);
+  assert.match(f.sent.at(-1)!.message, /The card changed/);
+});
+
+test("the card shows its pull request once", async () => {
+  const f = fakes();
+  f.card(1);
+  await f.tick();
+  const pullRequest = "https://github.com/o/r/pull/7";
+  f.tips.set("card-1", "first");
+  await answer(f, "#1", "card-result", { ...DONE, status: "more", pullRequest });
+  f.tips.set("card-1", "second");
+  await answer(f, "#1", "card-result", { ...DONE, pullRequest });
+  assert.equal(f.comments.filter((c) => c.text.includes(pullRequest)).length, 1);
+});
+
+test("a record saved with the earlier words is still one that posts its reviews", () => {
+  assert.ok(isPosting({ asked: "Your reviews were checked by another agent. Now post them, one after the other." } as CardRecord));
+  assert.ok(isPosting({ asked: toPost } as CardRecord));
+  assert.ok(!isPosting({ asked: "Fix this." } as CardRecord));
 });

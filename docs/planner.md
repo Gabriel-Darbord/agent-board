@@ -64,8 +64,8 @@ flowchart TD
 - A card needs a check that does not depend on its author's opinion, such as an
   official test suite or another implementation. Without one, the planner
   chooses something else.
-- `agent-board add` refuses a card for Ready that could not start, or that has
-  more than 300 words.
+- `agent-board add` refuses a card for Ready that could not start. The planner
+  is asked to aim for 100 words.
 
 ## Set it up
 

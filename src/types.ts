@@ -161,6 +161,10 @@ export interface CardRecord {
   checking?: { commit: string; result: Record<string, unknown> } | null;
   /** Failed workflows sent back before the next review, separate from malformed answers. */
   checkFixes?: number;
+  /** The pull request that the card shows already. */
+  shown?: string | null;
+  /** A digest of the card as its reviewer last got it. */
+  cardText?: string;
   /** A request to rebase this commit is outstanding. */
   rebaseTip?: string | null;
   /** `passed` is on its way to the default branch, or its checks run there. */

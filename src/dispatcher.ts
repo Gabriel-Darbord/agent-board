@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { atLimit, byWeekEnd, exhausted, isOff, noRoom, weekOver } from "./accounts.ts";
 import type { Board } from "./board.ts";
 import { checkSpec, isElsewhere, machineOf, overlap, parseCard, readBlock, slug } from "./card.ts";
@@ -542,8 +543,8 @@ export class Dispatcher {
     r.checking = null;
     const summary = report(result);
     // What it posted so far is there for good.
-    const links = r.asked === prompts.toPost ? lines("Notes", result.notes) : "";
-    if (result.status === "blocked") return this.park(card, r, "Needs you", `**Blocked.** ${brief(result)}${links}`);
+    const links = prompts.isPosting(r) ? lines("Notes", result.notes) : "";
+    if (result.status === "blocked") return this.park(card, r, "Needs you", `**Blocked.** ${this.brief(r, result)}${links}`);
     const problem = thread.worktree && r.baseCommit ? await this.p.git.unfinished(thread.worktree, r.baseCommit) : "Your thread has no worktree.";
     if (problem) return this.correct(card, r, problem);
     const tip = await this.p.git.tip(r.repo, r.branch);
@@ -552,7 +553,7 @@ export class Dispatcher {
       if (tip === r.tip) return this.correct(card, r, "You stopped with parts of the card left, and no commit since the last time you did. Go on with them, or say what blocks you.");
       r.tip = tip;
       r.reports = [...(r.reports ?? []), summary];
-      const text = `**A part done by ${r.account}.** ${brief(result)}${links}`;
+      const text = `**A part done by ${r.account}.** ${this.brief(r, result)}${links}`;
       if (r.reports.length % TELL_STOPS === 0) return this.park(card, r, "Needs you", `${text}\n\nThis agent stopped ${r.reports.length} times with parts left. If its work goes well, put the card back in Ready.`);
       this.tell(r, text);
       this.recovered(r);
@@ -584,9 +585,10 @@ export class Dispatcher {
         if (!pull) return this.correct(card, r, "Your last message names no pull request.", `\n\n${prompts.toSend(r)}`);
         this.recovered(r);
         const how = !r.pull ? "opened" : r.asked && !r.answering ? "updated" : "left as it was";
-        Object.assign(r, { pull, asked: null, answering: false });
+        const link = pull === r.shown ? "" : `: ${pull}`;
+        Object.assign(r, { pull, shown: pull, asked: null, answering: false });
         // No review follows, so the card has what a reviewer would have read.
-        return this.park(card, r, "To merge", `**Pull request ${how}**: ${pull}${lines("Notes", result.notes)}${lines("Friction", result.friction)}${lines("Next", result.next)}`);
+        return this.park(card, r, "To merge", `**Pull request ${how}**${link}${lines("Notes", result.notes)}${lines("Friction", result.friction)}${lines("Next", result.next)}`);
       }
       const more = `${lines("Friction", result.friction)}${lines("Next", result.next)}`.trim();
       if (more) this.tell(r, more);
@@ -606,7 +608,7 @@ export class Dispatcher {
       if (way.at !== "landed") {
         if (typeof way.checks === "object") {
           r.reports = [...(r.reports ?? []), summary];
-          this.tell(r, `**Checks failed for ${r.account}.** ${brief(result)}`);
+          this.tell(r, `**Checks failed for ${r.account}.** ${this.brief(r, result)}`);
           return this.checksFailed(card, r, way.checks.failed);
         }
         if (rebaseFirst) {
@@ -626,7 +628,7 @@ export class Dispatcher {
     if (since && "base" in since) Object.assign(r, { baseCommit: since.base, merged: null });
     // It may have brought the default branch in, which is not its own work.
     if (house.sends) r.baseCommit = (await this.p.git.start(r.repo, thread.worktree!, r.base).catch(() => null)) ?? r.baseCommit;
-    this.tell(r, `**Work done by ${r.account}${pullOf(result) ? "" : `, on \`${r.branch}\``}.** ${brief(result)}${links}`);
+    this.tell(r, `**Work done by ${r.account}${pullOf(result) ? "" : `, on \`${r.branch}\``}.** ${this.brief(r, result)}${links}`);
     this.recovered(r);
     // Work nobody reviewed waits for a person.
     if (this.config.reviewRounds <= 0) return house.reviews.length ? this.park(card, r, "Needs you", unposted(r)) : this.park(card, r, "To merge", null);
@@ -636,7 +638,7 @@ export class Dispatcher {
     // Records saved before hadReview already name the commit of the previous review.
     r.hadReview ??= !!r.reviewed;
     Object.assign(r, { role: "review", slot: null, reports: [], reviewed: tip, passed: null, asked: null, answering: false, answered: r.findings ? `${r.findings}\n\nThe author answered:\n\n${answer}` : answer });
-    if (this.reviewerIsThere(r)) return this.say(card, r, prompts.reviewAgainPrompt(card, r, answer, house, since !== null), true);
+    if (this.reviewerIsThere(r)) return this.say(card, r, prompts.reviewAgainPrompt(this.changed(card, r) ? card : null, r, answer, house, since !== null), true);
     r.reviewThreadId = null;
     this.save();
   }
@@ -656,7 +658,7 @@ export class Dispatcher {
     const merged = await this.p.git.landed(r.repo, r.branch, commit, r.base);
     if (!merged) return (await this.mergedBefore(card, r, commit)) ? undefined : this.hear(card, r, commit);
     r.close = true;
-    this.park(card, r, "Done", `**On the default branch**, as \`${merged}\`.`);
+    this.park(card, r, "Done", `**Merged** as \`${merged}\`.`);
   }
 
   /** Its maintainers can merge a pull request before its author sent what it did since. */
@@ -667,7 +669,7 @@ export class Dispatcher {
     const merged = await this.p.git.landed(r.repo, r.branch, r.passed, r.base);
     if (!merged) return false;
     r.told = key;
-    this.park(card, r, "Needs you", `**On the default branch**, as \`${merged}\`, without the newer commits of \`${r.branch}\`. Put the card in Done to leave them, or in Ready to have its author bring them in a new pull request.`);
+    this.park(card, r, "Needs you", `**Merged** as \`${merged}\`, without the newer commits of \`${r.branch}\`. Put the card in Done to leave them, or in Ready to have its author bring them in a new pull request.`);
     return true;
   }
 
@@ -761,6 +763,22 @@ export class Dispatcher {
     return this.say(card, r, prompts.askedPrompt(r.asked));
   }
 
+  /** True when the card is not as its reviewer last got it. It gets it now. */
+  private changed(card: Card, r: CardRecord): boolean {
+    const text = createHash("sha256").update(`${card.title}\n${card.body}`).digest("hex");
+    const differs = r.cardText !== text;
+    r.cardText = text;
+    return differs;
+  }
+
+  /** What people need, for the card, with its pull request the first time. */
+  private brief(r: CardRecord, result: Record<string, unknown>): string {
+    const pull = pullOf(result);
+    const link = pull && pull !== r.shown ? `\n\nPull request: ${pull}` : "";
+    r.shown = pull ?? r.shown;
+    return `${result.summary ?? ""}${link}${lines("Friction", result.friction)}${lines("Next", result.next)}`;
+  }
+
   /** What maintainers write from now on, its author may not read by itself. */
   private send(card: Card, r: CardRecord): Promise<void> {
     r.heard ??= this.stamp();
@@ -819,7 +837,7 @@ export class Dispatcher {
     await this.p.git.deleteRemote(r.repo, r.branch, commit).catch((error: Error) => this.p.log(`#${r.number}: ${error.message}`));
     const open = await this.p.git.unprotected(r.repo).catch(() => null);
     r.close = true;
-    return this.park(card, r, "Done", `**On the default branch**, as \`${r.merged}\`${checks === "passed" ? ", with its checks passed" : ""}.${open ? `\n\nThat branch is not protected: \`agent-board protect ${open}\` gives it our ruleset.` : ""}`);
+    return this.park(card, r, "Done", `**Merged** as \`${r.merged}\`.${open ? `\n\nThat branch is not protected: \`agent-board protect ${open}\` gives it our ruleset.` : ""}`);
   }
 
   private async checksFailed(card: Card, r: CardRecord, failed: string[]): Promise<void> {
@@ -1058,7 +1076,7 @@ export class Dispatcher {
       Object.assign(r, { rounds: 0, checkFixes: 0, rebaseTip: null });
       // Its author is told to read all that is there.
       if (house.sends && r.pull) r.heard = this.stamp();
-    }
+    } else this.changed(card, r); // Its reviewer is told to read it.
     if (r.role === "work" || this.reviewerIsThere(r)) await this.say(card, r, prompts.readyAgainPrompt(card, r, house, !r.merged || (await this.p.git.tip(r.repo, r.branch)) === r.passed));
     else r.reviewThreadId = null;
     return this.seat(r);
@@ -1383,6 +1401,7 @@ export class Dispatcher {
 
   private async start(card: Card, r: CardRecord, title: string) {
     const review = r.role === "review";
+    if (review) this.changed(card, r);
     const account = this.config.accounts[this.ownerOf(r)!];
     if (!account) throw new Error(`no account is called ${this.ownerOf(r)} any more`);
     // An attempt that failed may have left its branch behind.
@@ -1548,12 +1567,6 @@ const isOf = (repository: string, names: string[]) => {
   const name = repository.toLowerCase();
   return names.some((n) => [name, name.split("/")[0]].includes(n.toLowerCase()));
 };
-
-/** What people need, for the card. */
-function brief(result: Record<string, unknown>): string {
-  const pull = pullOf(result);
-  return `${result.summary ?? ""}${pull ? `\n\nPull request: ${pull}` : ""}${lines("Friction", result.friction)}${lines("Next", result.next)}`;
-}
 
 const unposted = (r: CardRecord) => `Nobody posts these reviews: they are the files \`review-*.md\` on \`${r.branch}\`. Post those that are not there yet, then put the card in Done.`;
 

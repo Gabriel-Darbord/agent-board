@@ -87,10 +87,20 @@ says how it goes on.
 | `reviewRounds` | How many rounds of fixes a review can request. The same limit applies separately to failed workflows before each review. With zero, work waits for a person without a review |
 | `lands` | Repositories whose reviewed work is merged, besides those of the board's owner |
 | `sends` | Repositories of others, where agents open pull requests. `true`: any on GitHub |
-| `rules` | A file, or a list of files, that every author and reviewer gets |
+| `rules` | A file, or a list of files, that authors and reviewers get. See below |
 | `planner` | [Who writes new cards](planner.md) |
 | `machine`, `machines` | [Several computers](computers.md) |
 
 `lands` and `sends` take owners, or repositories as `owner/name`.
+
+Every agent reads the rules at each card, so keep them short. What stands under one
+of these headings goes only to the cards it is for:
+
+| Heading | Cards |
+| --- | --- |
+| `# ours` | Work that the board merges |
+| `# others` | Work sent to repositories of others |
+| `# reviews` | Reviews of others' pull requests |
+| `# all` | All of them again |
 
 What you start in a thread after the board stopped it goes on, whatever `weeklyReserve` says.
