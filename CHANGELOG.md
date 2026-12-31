@@ -11,3 +11,4 @@
 - From the second review on, reviewers put suggestions under *Next*. Only wrong
   results, data loss, regressions, failed checks and open findings delay a card.
 - A safety refusal sends work or a review to another eligible account immediately.
+  The last part of an account's week, which takes no new card, may finish such work.
