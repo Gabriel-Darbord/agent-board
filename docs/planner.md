@@ -13,7 +13,7 @@ can start. Then it decides whether to plan:
 
 ```mermaid
 flowchart TD
-    look["Every minute: start the cards that can start"] --> ready{{"Fewer than 3 cards<br/>left in Ready?"}}
+    look["Every minute: start the cards that can start"] --> ready{{"Fewer than 3 cards of this<br/>computer left in Ready?"}}
     ready -- no --> wait["Look again in a minute"]
     ready -- yes --> pause{{"Is the pause after the<br/>last planner over?"}}
     pause -- no --> dry{{"Is the board dry, and the last<br/>start at least 1 hour ago?"}}
