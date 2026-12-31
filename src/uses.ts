@@ -28,7 +28,7 @@ const nameOf = (line: string) => line.split(":")[0]!.trim();
 /** The parts of a line, in any order. Null when one cannot be read or comes twice. */
 function partsOf(text: string): Partial<Line> | null {
   const line: Partial<Line> = {};
-  for (const part of text.split(",").map((p) => p.trim())) {
+  for (const part of text.trim().split(/\s*,\s*|\s+(?=keep\s|start\s|\d+\s+at\s)/i)) {
     const [, use, slots, until, keep] = /^(?:(cards|spare|reviews|off)|(\d{1,2})\s+at\s+once|start\s+until\s+(\d{1,3})\s*%?|keep\s+(\d{1,3})\s*%?)$/i.exec(part) ?? [];
     const said: Partial<Line> = use ? { use: use.toLowerCase() as Use } : slots ? { slots: Number(slots) } : until ? { until: Number(until) } : keep ? { keep: Number(keep) } : {};
     const [key] = Object.keys(said) as (keyof Line)[];
@@ -74,10 +74,12 @@ function used(account: AccountConfig, line: Line): AccountConfig {
   return { ...account, slots, weeklyReserve, weeklyMax, reviewer: line.use === "spare" };
 }
 
+const roleOf = (a: AccountConfig): Use => (isOff(a) ? "off" : a.weeklyMax === 0 ? "reviews" : a.reviewer ? "spare" : "cards");
+
 /** How an account is used on this computer, in the words of the block. */
 export function useOf(a: AccountConfig): string {
-  if (isOff(a)) return "off";
-  const use: Use = a.weeklyMax === 0 ? "reviews" : a.reviewer ? "spare" : "cards";
+  const use = roleOf(a);
+  if (use === "off") return use;
   return textOf({ use, slots: a.slots, ...(use === "reviews" ? {} : { until: a.weeklyMax ?? 100 - a.weeklyReserve }), keep: a.weeklyReserve });
 }
 
@@ -89,7 +91,10 @@ export function changeUse(config: Config, body: string | null, name: string, cha
   if (body === null) {
     body = `How the board uses each account, on every computer. Change a line here, or run \`agent-board use\`; it counts within a minute. What a line leaves out follows \`config.json\`.\n\n- \`cards\`: works on cards and reviews.\n- \`spare\`: the same, but takes a card only when no other account has room.\n- \`reviews\`: only reviews.\n- \`off\`: nothing. Its agents stop, and go on once it is used again.\n- \`2 at once\`: how many agents work at the same time, on each computer.\n- \`start until 90%\`: no card starts once 90% of the week is used. Those under way go on.\n- \`keep 10%\`: the board never uses the last 10% of its week.\n\n\`\`\`accounts\n\`\`\`\n`;
   }
-  const line = `${name}: ${textOf({ use: "cards", ...parseUses(body).lines.get(name), ...said })}`;
+  const old = parseUses(body).lines.get(name);
+  const unread = !old && !said.use && (BLOCK.exec(body)?.[1] ?? "").split(/\r?\n/).some((l) => l.trim() && nameOf(l) === name);
+  if (unread) throw new Error(`the line of ${name} cannot be read: say its use too, such as \`cards\``);
+  const line = `${name}: ${textOf({ use: roleOf(config.accounts[name]!), ...old, ...said })}`;
   return body.replace(BLOCK, (_block, inside: string) => {
     const lines = inside.split(/\r?\n/).filter((l) => l.trim());
     const at = lines.findIndex((l) => nameOf(l) === name);

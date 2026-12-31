@@ -488,6 +488,13 @@ test("one command writes the use of an account, and leaves the rest of the issue
   assert.deepEqual(lines(changeUse(config, more, "claude", "start until 70%")), ["codex: reviews", "claude: cards, 3 at once, start until 70%, keep 25%"], "the other parts stay");
   assert.deepEqual(lines(changeUse(config, "```accounts\nclaude: cadrs\n```", "claude", "spare, keep 0")), ["claude: spare, keep 0%"], "it repairs a line");
   assert.deepEqual(lines(changeUse(config, "```accounts\n```", "claude", "1 at once")), ["claude: cards, 1 at once"]);
+  assert.throws(() => changeUse(config, "```accounts\nclaude: of, keep 10%\n```", "claude", "1 at once"), /cannot be read/, "nothing is guessed");
+  assert.deepEqual(lines(changeUse(config, "```accounts\ncodex: off keep 10%\n```", "codex", "1 at once")), ["codex: off, 1 at once, keep 10%"], "a line without commas");
+  const { config: other } = fakes((c) => {
+    c.accounts.claude!.reviewer = true;
+    c.accounts.codex!.weeklyMax = 0;
+  });
+  assert.deepEqual(["claude", "codex"].map((n) => lines(changeUse(other, null, n, "1 at once"))[0]), ["claude: spare, 1 at once", "codex: reviews, 1 at once"], "config.json says the use");
   assert.throws(() => changeUse(config, null, "cody", "cards"), /no account is called cody: there are claude, codex/);
   for (const parts of ["", "card", "cards, keep 101", "cards, keep x", "start until 101%", "cards, off", "keep 1, keep 2"]) assert.throws(() => changeUse(config, null, "codex", parts), /^Error: usage/, parts);
 });
