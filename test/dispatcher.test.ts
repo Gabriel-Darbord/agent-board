@@ -1524,6 +1524,7 @@ test("what a maintainer writes brings the card back to its author, once, and the
   assert.match(f.sent.at(-1)!.message, /update the open one/);
   await answer(f, "#1", "card-result", opened);
   assert.match(f.comments.at(-1)!.text, /^\*\*Pull request updated\*\*/);
+  assert.equal(f.comments.filter((c) => c.text.includes(`: ${PULL}`)).length, 1, "its link is shown once");
   const { length } = f.sent;
   await f.pass(60);
   assert.equal(f.column(1), "To merge");
@@ -3332,6 +3333,24 @@ test("a reviewer gets the card again only when it changed", async () => {
   f.tips.set("card-1", "third");
   await answer(f, "#1", "card-result", DONE);
   assert.match(f.sent.at(-1)!.message, /The card changed[^]*Also read folders/);
+});
+
+test("a card that changed back since its reviewer read it from Ready is given again", async () => {
+  const f = fakes((c) => (c.reviewRounds = 3));
+  f.card(1);
+  await f.tick();
+  await answer(f, "#1", "card-result", DONE);
+  const { body } = f.cards[0]!;
+  while (f.column(1) !== "Needs you") await answer(f, "Review", "card-review", { verdict: "?" });
+  f.cards[0]!.body += "\nAlso read folders.";
+  f.cards[0]!.column = "Ready";
+  await f.pass(3);
+  assert.match(f.sent.at(-1)!.message, /put back to Ready[^]*continue your review/);
+  f.cards[0]!.body = body;
+  await answer(f, "Review", "card-review", CHANGES);
+  f.tips.set("card-1", "second");
+  await answer(f, "#1", "card-result", DONE);
+  assert.match(f.sent.at(-1)!.message, /The card changed/);
 });
 
 test("the card shows its pull request once", async () => {

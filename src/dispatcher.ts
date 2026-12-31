@@ -585,9 +585,10 @@ export class Dispatcher {
         if (!pull) return this.correct(card, r, "Your last message names no pull request.", `\n\n${prompts.toSend(r)}`);
         this.recovered(r);
         const how = !r.pull ? "opened" : r.asked && !r.answering ? "updated" : "left as it was";
-        Object.assign(r, { pull, asked: null, answering: false });
+        const link = pull === r.shown ? "" : `: ${pull}`;
+        Object.assign(r, { pull, shown: pull, asked: null, answering: false });
         // No review follows, so the card has what a reviewer would have read.
-        return this.park(card, r, "To merge", `**Pull request ${how}**: ${pull}${lines("Notes", result.notes)}${lines("Friction", result.friction)}${lines("Next", result.next)}`);
+        return this.park(card, r, "To merge", `**Pull request ${how}**${link}${lines("Notes", result.notes)}${lines("Friction", result.friction)}${lines("Next", result.next)}`);
       }
       const more = `${lines("Friction", result.friction)}${lines("Next", result.next)}`.trim();
       if (more) this.tell(r, more);
@@ -1075,7 +1076,7 @@ export class Dispatcher {
       Object.assign(r, { rounds: 0, checkFixes: 0, rebaseTip: null });
       // Its author is told to read all that is there.
       if (house.sends && r.pull) r.heard = this.stamp();
-    }
+    } else this.changed(card, r); // Its reviewer is told to read it.
     if (r.role === "work" || this.reviewerIsThere(r)) await this.say(card, r, prompts.readyAgainPrompt(card, r, house, !r.merged || (await this.p.git.tip(r.repo, r.branch)) === r.passed));
     else r.reviewThreadId = null;
     return this.seat(r);
