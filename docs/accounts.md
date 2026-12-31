@@ -21,10 +21,11 @@ One issue of the board says it for every computer, and counts within a minute.
 Change it with a command:
 
 ```sh
-agent-board use codex reviews       # codex only reviews from now on
-agent-board use claude cards 20     # claude takes cards, and keeps 20% of its week for you
-agent-board use claude off          # its agents stop, and go on once it is used again
-agent-board use                     # how each one is used, and what is left of it
+agent-board use codex reviews                 # codex only reviews from now on
+agent-board use codex 1 at once               # one agent at a time, the rest of its line stays
+agent-board use claude "cards, keep 20%"      # claude takes cards, and keeps 20% of its week for you
+agent-board use claude off                    # its agents stop, and go on once it is used again
+agent-board use                               # how each one is used, and what is left of it
 ```
 
 The first change creates the issue, in Ideas, with that line alone. You can also edit it on GitHub, from a
@@ -32,8 +33,8 @@ phone for instance. It has one line for each account:
 
 ````
 ```accounts
-claude: cards, keep 20%
-codex: reviews
+claude: cards, 3 at once, start until 70%, keep 20%
+codex: reviews, 1 at once
 ```
 ````
 
@@ -44,12 +45,16 @@ codex: reviews
 | `reviews` | Only reviews. The cards it already has go on |
 | `off` | Nothing. Its agents stop, and go on once it is used again |
 
-`keep` is the last percentage of the week, which the board never uses. No card starts in
-the 10% before it: they are for finishing what is under way. A line that cannot be read
-is not followed, and a comment on the issue says why.
+After it come the parts you need, in any order. What a line leaves out follows
+`config.json`, described next:
 
-A line replaces `weeklyReserve`, `weeklyMax` and `reviewer` of `config.json`, described
-next. An account without a line follows `config.json`.
+| Part | Meaning | In `config.json` |
+| --- | --- | --- |
+| `3 at once` | Agents at the same time, on each computer that has slots for this account | `slots` |
+| `start until 70%` | No card starts once this much of the week is used. Those under way go on | `weeklyMax` |
+| `keep 20%` | The last percentage of the week, which the board never uses | `weeklyReserve` |
+
+A line that cannot be read is not followed, and a comment on the issue says why.
 
 ## Share out the accounts
 

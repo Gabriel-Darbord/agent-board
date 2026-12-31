@@ -46,12 +46,12 @@ const commands: Record<string, () => Promise<void>> = {
   },
   /** Changes how an account is used, on every computer. */
   async use() {
-    const [name, use, keep] = process.argv.slice(3);
+    const [name, ...parts] = process.argv.slice(3);
     if (!name) return commands.accounts!();
     const read = config();
     const board = new GitHubBoard(read.board);
     const card = usesOf(await board.cards());
-    const body = changeUse(read, card?.body ?? null, name, use ?? "", keep);
+    const body = changeUse(read, card?.body ?? null, name, parts.join(" "));
     if (card) await board.edit(card, body);
     console.log(`${name}: ${useOf(withUses(read, body).config.accounts[name]!)}\n${card?.url ?? (await board.add("Ideas", "How each account is used", body))}`);
   },
@@ -174,7 +174,7 @@ function quoted(word: string): string {
 
 const chosen = commands[process.argv[2] ?? ""];
 if (!chosen) {
-  console.error("usage: agent-board run | status | accounts | use [<account> cards|spare|reviews|off [<keep>]] | add Ready|Ideas <title> | move <number> Ready|Ideas | setup | protect <owner/name>... | guard [<charge>] | install | uninstall");
+  console.error("usage: agent-board run | status | accounts | use [<account> cards|spare|reviews|off, <n> at once, start until <n>%, keep <n>%] | add Ready|Ideas <title> | move <number> Ready|Ideas | setup | protect <owner/name>... | guard [<charge>] | install | uninstall");
   process.exit(2);
 }
 await chosen().catch((error: Error) => {
