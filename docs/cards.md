@@ -131,7 +131,6 @@ models after a refusal, the dispatcher stops that run and waits for T3 to
 confirm the stop. It leaves other questions for you.
 The dispatcher keeps spare accounts for when no other eligible author has
 room. Among eligible accounts it prefers a different provider.
-An account whose week is too far gone for new cards may take it when no other can.
 The new author keeps the thread and worktree if T3 made one. A new reviewer
 starts in a fresh thread at the same commit. The card’s `accounts` and `model`
 still apply to the author. If all alternatives are busy, the card waits without

@@ -481,10 +481,8 @@ export class Dispatcher {
     if (!eligible.length) return none();
     const names = spec.accounts.length ? eligible : this.authors(spec.model, eligible);
     const others = names.filter((n) => accounts[n]!.provider !== account?.provider);
-    // The card is under way: the last part of a week may finish it when no account has room for a new one.
-    const pick = (what: "card" | "review") => this.pick(others, spec.model, what) ?? this.pick(names, spec.model, what);
-    const next = this.config.paused ? null : pick("card") ?? pick("review");
-    if (!next) return this.show(card, r, names.some((n) => !this.roomProblem(n, spec.model)) ? "Working" : "Limited");
+    const next = this.config.paused ? null : this.pick(others, spec.model, "card") ?? this.pick(names, spec.model, "card");
+    if (!next) return this.show(card, r, names.some((n) => !this.roomProblem(n, spec.model, "card")) ? "Working" : "Limited");
 
     const model = spec.model ?? accounts[next]!.model;
     if (thread.worktree) await this.p.t3.configure(thread.id, accounts[next]!, model);
